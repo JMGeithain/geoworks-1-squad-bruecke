@@ -96,3 +96,107 @@ Laufzeittest. Erst nach ausgefülltem Bericht darf
 - [ ] Alle Prüfpunkte OK → `native_runtime_tested` darf auf `true`
       gesetzt werden (mit diesem Bericht und Binärhash als Beleg)
 - Offene Fehler / Wünsche:
+
+## Update 12.12.2026 – Fehlerbehebung und Icon
+
+Erster Test in Johannes' echter GeoWorks-1-Installation: Alle drei Apps
+(Uhr, Squad Brücke, Kronenreich) stürzten ab und zeigten kein eigenes
+Icon. Symptom hier: Blaues Viereck in einem großen Fenster, danach fror der Bildschirm ein.
+
+Ursache: Stack-Fehler in `fill_lrect`/`frame_lrect`/`ellipse_lrect`: `add sp,14` statt 12 (x war schon per `pop` entfernt) – der Rücksprung landete falsch, das erste Hintergrund-Rechteck war alles, was gezeichnet wurde. Gemeinsam behoben in allen drei Apps:
+
+- Eintrittsregister in `app_open` sichern/wiederherstellen, damit
+  `ObjCallSuperNoLock` (489) AX=0A01h und die übrigen Parameter
+  unverändert bekommt (wie in Johannes' laufender Schnecke-App,
+  geoworks-1-snake).
+- Stack-Bilanzen der Zeichenroutinen korrigiert.
+- Pfeiltasten als VC-Codes 90h–93h (statt 1Ch–1Fh), wie Schnecke.
+- GState-Handle (DI) in den Grafik-Wrappern frisch aus dem Zustand
+  laden; Tick-Wiedereintrittsschutz (synchron zugestellte Ticks werden
+  verworfen, wie Schnecke).
+- Eigenes Icon: `icon.txt` (32×20, eigene Grafik) plus
+  Moniker-Liste mit sechs Varianten (64×40/48×30 Farbe+Mono,
+  64×18/48×14 Mono) als zusätzliche Ressourcen – Format wie in
+  Johannes' geoworks-1-snake (`sdk-patch/icon-support.patch` dort).
+  Die nötige SDK-Erweiterung (Icons.pm, Moniker-Liste in Objects.pm,
+  `icon`/`window_hint`/`view.max_width|max_height` in project.json)
+  liegt als `sdk-patch/icon-support.patch` bei; Vorschau:
+  `icon-preview.png`.
+- `window_hint` [7,2] und maximale Fenstergröße 2048×1536 wie Schnecke.
+
+Verifikation hier: Laufzeittest unter DOSBox mit einer Kopie von
+Johannes' deutschem GeoWorks 1.2.8 (SVGA 800×600): Icon erscheint im
+GeoManager, App startet und ist bedienbar. Das ersetzt nicht den
+Retest auf Johannes' System; `native_runtime_tested` bleibt `false`.
+
+Aktuelle Datei: `g1squad.geo`, 10448 Byte, SHA256 `4a74c64b6296872d04e29297223b1d112e090ee161046989abd886352f32a140`,
+gebaut mit NASM 3.02, `sdk.pl inspect` ohne Warnungen (11 Ressourcen).
+
+
+## Update 12.12.2026 – Johannes' Retest und neue Version
+
+Johannes' Retest der Icon-Version (10448 Byte) auf deutschem
+GeoWorks 1.2.8: Alle drei Apps (Uhr, Squad Brücke, Kronenreich)
+starten und haben eigene Icons; Squad Brücke flackerte stark und
+die Grafik war grob.
+
+Neue Version mit Systemschrift (Berkeley 0202h), Dirty-Rect-
+Flacker-Fix und feinerer Grafik (Details in README):
+
+- Datei: `g1squad.geo`
+- Größe: 14324 Byte
+- SHA256: `c15d8babb1ff7838fdf6b9d8c87427d3bb41064a733bfb70b3d7f833c05f21a5`
+- Gebaut: 12.12.2026 mit pcgeos-1-sdk-v2 (inkl. `sdk-patch/icon-support.patch`),
+  NASM 2.16.01, `sdk.pl inspect` ohne Warnungen, Code-Ressource 9080 Byte
+- Token: `G1SQ`, Kernel 622.3, UI 693.0, Icon unverändert
+
+### DOSBox-Laufzeittest (hier, 12.12.2026)
+
+Testkopie unter `/tmp/geosquad-test` aus Johannes' deutschem
+GeoWorks 1.2.8 (nur lokale Referenz, nichts davon ins Projekt
+kopiert), DOSBox SVGA 800×600, `g1squad.geo` in `WORLD`:
+
+- [x] Icon „Squad Bruecke“ im GeoManager, Doppelklick startet
+- [x] Titelschirm „Squad Brücke“ in Berkeley-Systemschrift,
+      Umlaute korrekt (ü, ä), HUD Level/Punkte/Soldaten/Waffe lesbar,
+      keine Überlappungen
+- [x] Start per Klick, Auto-Feuer mit Leuchtspur, Mündungsfeuer
+- [x] A/D bewegt die Gruppe, Begrenzung an den Straßenrändern
+- [x] Gegner rot mit Helmspitze/Gewehr nach unten, Schadenszahlen,
+      Punkte steigen, Soldatenverlust mit `-1`
+- [x] Tore +5/-1 und +2/X2 mit Pfeilen und großer Zahl, Seite wirkt
+- [x] Fässer mit Ringen/Zahl (1, 4, 5, 6 gesehen), Waffen-Upgrade
+      Pistole → Gewehr im HUD, Soldaten-Belohnung
+- [x] Pause mit `P` (Overlay „Pause / Leertaste: weiter“),
+      Weiter mit Leertaste, Neustart mit `R`
+- [x] „Level geschafft!“ mit Punkte: 110 bzw. 200, Soldaten/Waffe
+      bleiben, Fortschrittsbalken voll
+- [x] Fenster schließen beendet sauber, zurück im GeoManager
+- [x] Flackern: 16 Rapid-Frames während des Spiels verglichen –
+      kein Blau-Blitz-Zwischenbild (Straßenbereich bleibt grau,
+      Blauanteil ~1 % nur vom Tor), HUD-Diff zwischen Frames
+      höchstens 8 Pixel (Fortschrittsbalken), Gruppe in keinem
+      Frame komplett verschwunden; nur bewegte Objekte und
+      Scroll-Markierungen ändern sich
+- [ ] Maximiertes Fenster: Maximieren ließ sich per Automation
+      nicht auslösen; Größenänderung läuft über denselben
+      Vollbild-Pfad wie Expose und ist von Johannes zu prüfen
+- [ ] Game Over (0 Soldaten) im DOSBox-Test nicht erreicht;
+      Overlay-Text „Spiel vorbei“ analog zum Sieg-Overlay
+
+Erkenntnisse aus dem Test, die in den Code eingeflossen sind:
+`GrDrawText`-y ist die Glyphen-Oberkante; Umlaute als
+GEOS-Zeichensatz-Bytes (ü=9Fh, ä=8Ah); Tastendruck und -loslassen
+kommen beide als Zeichen an, daher pausiert `P` nur noch und
+Leertaste im Spiel wird ignoriert.
+
+### Retest durch Johannes (offen)
+
+- [ ] Neue `g1squad.geo` (14324 Byte, Hash oben) in `WORLD` einer
+      Testkopie legen, GeoWorks neu starten
+- [ ] Flackern weg bzw. deutlich weniger? Hintergrund/HUD stabil?
+- [ ] Berkeley-Schrift überall lesbar, Umlaute korrekt?
+- [ ] Grafik feiner, Soldaten/Gegner/Tore/Fässer unterscheidbar?
+- [ ] Maximiertes Fenster: Layout und Schriftgröße passend?
+- [ ] Pause mit `P`, Weiter mit Leertaste; Tempo wie vorher?
+- [ ] Erst nach diesem Retest `native_runtime_tested` ändern

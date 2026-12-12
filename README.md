@@ -6,23 +6,32 @@ automatisch eine Brücke entlang und schießt nach vorn. Der Spieler
 steuert die Gruppe nur links/rechts, wählt an Toren die bessere Seite,
 zerstört Fässer für Verstärkung und bessere Waffen und weicht roten
 Gegnern aus bzw. schießt sie ab. Alle Grafiken sind selbst gezeichnet
-(einfache Rechteck-/Ellipsen-Sprites und eine eigene 5×7-Schrift) –
-keine Original-TopWar-Grafiken oder -Assets.
+(Rechteck-/Ellipsen-Sprites mit Konturen und Schattierung) – keine
+Original-TopWar-Grafiken oder -Assets. Alle Texte nutzen die
+GeoWorks-Systemschrift **Berkeley** (Font-ID 0202h über `GrSetFont`,
+`GrSetTextColor` und `GrDrawText`), die Schriftgröße hängt an der
+Fensterbreite.
 
 Gebaut wird mit dem
 [pcgeos-1-sdk-v2](https://github.com/JMGeithain/pcgeos-1-sdk-v2)
 (Ensemble-1.2-Profil, Kernel 622.3, UI 693.0, 8086-NASM). Projektaufbau
 und Manifest folgen dem Uhr-Projekt `geoworks-clock`.
 
-**Status: noch nicht nativ getestet.** `native_runtime_tested` steht im
-Manifest auf `false`. Gebaut und strukturell geprüft ist die `.geo`
-(siehe „Build“), verifiziert sind die Host-Tests unter `tests/` und eine
-Layout-Simulation. Der erste Laufzeittest unter einer echten
-Ensemble-1.2-Installation steht noch aus (siehe `TESTBERICHT.md`).
+**Status: läuft laut Johannes' Retest vom 12.12.2026 auf deutschem
+GeoWorks 1.2.8** (Icon vorhanden, Spiel startet; damals starkes
+Flackern und grobe Grafik – beides ist in der aktuellen Version
+behoben, siehe „Update 12.12.2026 – Systemschrift, Flacker-Fix,
+feinere Grafik“ unten). `native_runtime_tested` bleibt im Manifest
+auf `false`, bis Johannes die neue Version auf seinem System
+gegengetestet hat. Verifiziert sind außerdem die Host-Tests unter
+`tests/`, eine Layout-Simulation und ein Laufzeittest unter DOSBox
+mit einer Kopie von Johannes' deutschem GeoWorks 1.2.8
+(siehe `TESTBERICHT.md`).
 
 ## Vorschau
 
-Simulierte Anzeige (kein GEOS-Screenshot), groß und klein:
+Simulierte Anzeige (kein GEOS-Screenshot, im Bild beschriftet),
+groß und klein:
 
 ![Squad Brücke, große Anzeige](preview-640.png)
 
@@ -51,7 +60,8 @@ Simulierte Anzeige (kein GEOS-Screenshot), groß und klein:
   Gegner werden zäher (10 → 20 → … → max. 50 Trefferpunkte), schneller
   und erscheinen häufiger, die Strecke wird länger.
 - **Ende:** Bei 0 Soldaten ist das Spiel vorbei; Neustart mit
-  Leertaste. Pause mit `P`, Neustart jederzeit mit `R`.
+  Leertaste. Pause mit `P` (weiter mit Leertaste oder Klick),
+  Neustart jederzeit mit `R`.
 - **Skalierendes Layout:** Logische Koordinaten 0×0 bis 255×255 werden
   auf die Fenstergröße abgebildet (gelesen über das dokumentierte
   `GrGetWinBounds`). Kleines Fenster ist spielbar, maximiert groß.
@@ -66,8 +76,8 @@ Simulierte Anzeige (kein GEOS-Screenshot), groß und klein:
 | `A` / `J` / Pfeil links | Gruppe nach links |
 | `D` / `L` / Pfeil rechts | Gruppe nach rechts |
 | Mausklick | Gruppe auf angeklickte x-Position setzen |
-| Leertaste / Eingabe | Start, nach Sieg weiter, nach Game Over Neustart |
-| `P` | Pause an/aus |
+| Leertaste / Eingabe | Start, nach Pause weiter, nach Sieg weiter, nach Game Over Neustart |
+| `P` | Pause (weiter mit Leertaste/Klick) |
 | `R` | Neustart (Level 1) |
 
 Geschossen wird automatisch; gesteuert wird nur die Position.
@@ -143,7 +153,7 @@ Alle Annahmen stehen auch im Kopf von `squad.nasm`.
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tests -v   # 15 Logiktests
+python3 -m unittest discover -s tests -v   # 21 Logiktests
 python3 tests/check_source.py              # statischer Quellcheck
 python3 tools/render_preview.py            # Vorschau-Bilder neu erzeugen
 ```
@@ -151,3 +161,105 @@ python3 tools/render_preview.py            # Vorschau-Bilder neu erzeugen
 Die Host-Tests modellieren die Rechenvorschriften (Torwerte und
 Begrenzung, Waffenwerte, Gegner-Skalierung, Kollisionen, Levelziel),
 sie sind kein Lauf des GEOS-Programms.
+
+## Update 12.12.2026 – Fehlerbehebung und Icon
+
+Erster Test in Johannes' echter GeoWorks-1-Installation: Alle drei Apps
+(Uhr, Squad Brücke, Kronenreich) stürzten ab und zeigten kein eigenes
+Icon. Symptom hier: Blaues Viereck in einem großen Fenster, danach fror der Bildschirm ein.
+
+Ursache: Stack-Fehler in `fill_lrect`/`frame_lrect`/`ellipse_lrect`: `add sp,14` statt 12 (x war schon per `pop` entfernt) – der Rücksprung landete falsch, das erste Hintergrund-Rechteck war alles, was gezeichnet wurde. Gemeinsam behoben in allen drei Apps:
+
+- Eintrittsregister in `app_open` sichern/wiederherstellen, damit
+  `ObjCallSuperNoLock` (489) AX=0A01h und die übrigen Parameter
+  unverändert bekommt (wie in Johannes' laufender Schnecke-App,
+  geoworks-1-snake).
+- Stack-Bilanzen der Zeichenroutinen korrigiert.
+- Pfeiltasten als VC-Codes 90h–93h (statt 1Ch–1Fh), wie Schnecke.
+- GState-Handle (DI) in den Grafik-Wrappern frisch aus dem Zustand
+  laden; Tick-Wiedereintrittsschutz (synchron zugestellte Ticks werden
+  verworfen, wie Schnecke).
+- Eigenes Icon: `icon.txt` (32×20, eigene Grafik) plus
+  Moniker-Liste mit sechs Varianten (64×40/48×30 Farbe+Mono,
+  64×18/48×14 Mono) als zusätzliche Ressourcen – Format wie in
+  Johannes' geoworks-1-snake (`sdk-patch/icon-support.patch` dort).
+  Die nötige SDK-Erweiterung (Icons.pm, Moniker-Liste in Objects.pm,
+  `icon`/`window_hint`/`view.max_width|max_height` in project.json)
+  liegt als `sdk-patch/icon-support.patch` bei; Vorschau:
+  `icon-preview.png`.
+- `window_hint` [7,2] und maximale Fenstergröße 2048×1536 wie Schnecke.
+
+Verifikation hier: Laufzeittest unter DOSBox mit einer Kopie von
+Johannes' deutschem GeoWorks 1.2.8 (SVGA 800×600): Icon erscheint im
+GeoManager, App startet und ist bedienbar. Das ersetzt nicht den
+Retest auf Johannes' System; `native_runtime_tested` bleibt `false`.
+
+Datei dieser Version: `g1squad.geo`, 10448 Byte, SHA256 `4a74c64b6296872d04e29297223b1d112e090ee161046989abd886352f32a140`,
+gebaut mit NASM 3.02, `sdk.pl inspect` ohne Warnungen (11 Ressourcen).
+
+## Update 12.12.2026 – Systemschrift, Flacker-Fix, feinere Grafik
+
+Johannes' Retest der Icon-Version auf deutschem GeoWorks 1.2.8:
+Alle drei Apps starten und haben Icons, Squad Brücke flackerte aber
+stark und die Grafik war grob. Diese Version behebt beides:
+
+- **Systemschrift:** Alle Texte (HUD Level/Punkte/Soldaten/Waffe,
+  Start-/Pause-/Sieg-/Game-Over-Texte, Torzahlen +1/+3/-1/-2/X2,
+  Fasszahlen, Schadenszahlen) zeichnet jetzt die GeoWorks-Systemschrift
+  Berkeley (Font-ID 0202h) über die im SDK dokumentierten Ordinale
+  `GrSetFont` (366), `GrSetTextColor` (359) und `GrDrawText` (330).
+  Die eigene 5×7-Pixelschrift ist entfernt. Schriftgrößen hängen an
+  der Fensterbreite (HUD Breite/34, Titel Breite/17, Torzahl Breite/24,
+  klein Breite/32, jeweils begrenzt), damit nichts überläuft.
+  Umlaute stehen als Bytes des GEOS-Zeichensatzes im Text
+  (MacRoman-ähnlich: ü=9Fh, ä=8Ah, ö=9Ah, ß=A7h) und erscheinen
+  korrekt („Squad Brücke“, „Fässer“, „nächstes Level“).
+- **Flacker-Fix (Dirty Rects):** Kein kompletter Bildschirmneuaufbau
+  pro Tick mehr. Pro Tick werden nur die Scroll-Markierungen
+  (Plankenfugen, Mittelstreifen-Stücke, Geländerpfosten, Wasser-Glitzer)
+  als schmale Streifen korrigiert, die alten Rechtecke der bewegten
+  Objekte (Soldaten, Gegner, Schüsse, Tore, Fässer, Schadenszahlen)
+  mit dem exakt wiederhergestellten Hintergrund übermalt und die
+  Objekte an der neuen Position gezeichnet. HUD-Felder werden nur bei
+  geändertem Wert neu gezeichnet, der Fortschrittsbalken nur um das
+  geänderte Stück. Vollbild gibt es nur bei Expose, Größenänderung
+  und Zustandswechsel; im Titel-/Pause-/Sieg-/Game-Over-Zustand
+  zeichnet der Tick gar nichts. Pieptöne werden erst nach dem
+  Zeichnen gespielt, damit ihre Wartezeit die Objekte nicht
+  unsichtbar macht. Tick-Rate und Spielgeschwindigkeit sind
+  unverändert (TimerSleep 4).
+- **Feinere Grafik:** Soldaten mit Helm (Krempe, Glanz, Stern bzw.
+  Spitze und Brauen beim Gegner), Gesicht, Weste, Gürtel, Armen,
+  Beinen mit Schrittphase, Stiefeln, Gewehr mit Schaft/Lauf/Magazin
+  und Schatten; Gegner rot und unterscheidbar. Brücke mit
+  Plankenfugen, Gehwegen, doppeltem Geländer mit Pfosten und Kappen,
+  Wasser mit Glitzer und Wellen. Tore mit Rahmen, Schattierung,
+  Abwärtspfeilen, Pfosten mit gelben Kappen und großer Zahl mit
+  Schatten. Fässer mit Dauben, Metallringen, Deckelrand, Zahl und
+  Belohnungssymbol (Helme bzw. Gewehr mit Stern). Schüsse mit
+  Leuchtspur, Mündungsfeuer als Stern, Trefferblitz als Rahmen um
+  die Gruppe. Icon unverändert.
+- **Steuerung:** Im DOSBox-Test kamen Tastendruck und -loslassen
+  beide als Zeichen an (das angenommene Loslass-Flag trägt nicht).
+  Darauf ist die Steuerung jetzt ausgelegt: `P` pausiert nur noch
+  (weiter mit Leertaste/Klick), Leertaste im Spiel wird ignoriert
+  (kein versehentlicher Neustart), Schrittweite kleiner.
+
+Verifikation hier: SDK-Build und `sdk.pl inspect` ohne Warnungen,
+21 Host-Tests plus statischer Quellcheck, Laufzeittest unter DOSBox
+mit einer Kopie von Johannes' deutschem GeoWorks 1.2.8 (SVGA 800×600,
+nur lokale Referenz, nichts davon im Projekt): Icon im GeoManager,
+Titelschirm mit Berkeley-Schrift und korrekten Umlauten, Spiel
+startet per Klick, Auto-Feuer, Tore +5/-1 und +2/X2, Fässer mit
+Zahlen und Waffen-Upgrade (Pistole → Gewehr), Schadenszahlen,
+Pause/Weiter, Level geschafft mit Punktestand, Fenster schließen
+sauber. Frame-Vergleiche während des Spiels: kein Blau-Blitz-
+Zwischenbild, Hintergrund und HUD stabil (HUD-Diff zwischen
+aufeinanderfolgenden Frames nur der Fortschrittsbalken), nur
+bewegte Objekte und Scroll-Markierungen ändern sich. Das ersetzt
+nicht Johannes' Retest auf seinem System; `native_runtime_tested`
+bleibt `false`.
+
+Aktuelle Datei: `g1squad.geo`, 14324 Byte, SHA256 `c15d8babb1ff7838fdf6b9d8c87427d3bb41064a733bfb70b3d7f833c05f21a5`,
+gebaut mit NASM 2.16.01, `sdk.pl inspect` ohne Warnungen (11 Ressourcen,
+Code-Ressource 9080 Byte).

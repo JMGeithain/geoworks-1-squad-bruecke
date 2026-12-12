@@ -8,16 +8,36 @@
 ; Nur im SDK dokumentierte Kernel-Ordinale per KCALL:
 ;   149 GeodeGetProcessHandle, 169 ObjMessage, 184 TimerSleep,
 ;   211/212 GrCreateState/GrDestroyState, 316 GrDrawRect,
-;   324 GrDrawEllipse, 336 GrFillRect, 346 GrSetLineColor,
-;   355 GrSetAreaColor, 440 GrGetWinBounds, 446/447 GrBegin/EndUpdate,
+;   324 GrDrawEllipse, 330 GrDrawText, 336 GrFillRect,
+;   346 GrSetLineColor, 355 GrSetAreaColor, 359 GrSetTextColor,
+;   366 GrSetFont, 440 GrGetWinBounds, 446/447 GrBegin/EndUpdate,
 ;   489 ObjCallSuperNoLock.
+; Alle Texte nutzen die GeoWorks-Systemschrift Berkeley (Font-ID 0202h)
+; ueber GrSetFont/GrSetTextColor/GrDrawText. Die Schriftgroesse haengt
+; an der Fensterbreite (siehe font_kind). Umlaute stehen als Bytes des
+; GEOS-Zeichensatzes im Text (MacRoman-aehnlich: ue=9Fh, ae=8Ah,
+; oe=9Ah, ss=A7h; im DOSBox-Test geprueft, siehe TESTBERICHT.md).
 ; Nicht im SDK belegt, als Annahme markiert (siehe README):
 ;   - periodische Selbstnachricht MSG_GAME_TICK per ObjMessage an den
 ;     eigenen Prozess (Handle:0) mit MF_FORCE_QUEUE=4000h (USE_POLL_LOOP)
 ;   - Tastatur-/Mausnachrichten 007Bh/00C3h mit den Parametern spaeterer
 ;     PC/GEOS-Versionen (CX=Zeichen bzw. CX/DX=Position)
 ;   - PC-Lautsprecher-Piepton ueber PIT/Port 61h (USE_SPEAKER_BEEP)
+;   - GrDrawText-y ist die Oberkante der Glyphen (im DOSBox-Test mit
+;     deutschem GeoWorks 1.2.8 gemessen, kein Versatz noetig).
 ; Alle Annahmen sind einzeln abschaltbar.
+;
+; Flackerfrei durch Dirty Rects: Pro Tick wird NICHT das ganze Bild neu
+; aufgebaut. Vor dem Update werden nur die Rechtecke der bewegten
+; Objekte mit dem Hintergrund uebermalt (paint_bg stellt Wasser, Bruecke
+; und Markierungen exakt wieder her), danach werden die Scroll-
+; Markierungen (Plankenfugen, Mittelstreifen, Gelaenderpfosten,
+; Wasser-Glitzer) um ihre Verschiebung korrigiert und die Objekte an
+; der neuen Position gezeichnet. HUD-Felder werden nur bei geaendertem
+; Wert neu gezeichnet, der Fortschrittsbalken nur um das geaenderte
+; Stueck. Vollbild nur bei Expose, Groessenaenderung und Zustands-
+; wechsel (Start/Pause/Sieg/Game Over). In den Pausen-Zustaenden
+; zeichnet der Tick gar nichts.
 ;
 ; DGROUP-Belegung: Prozessklasse bei 40h, 18 Byte Kopf plus 6 Byte je
 ; Methode (siehe SDK-Builder). Bei 8 Methoden endet die Tabelle bei 82h,
@@ -42,6 +62,7 @@
 %define COL_DGRAY 8
 %define COL_LBLUE 9
 %define COL_LGREEN 10
+%define COL_LCYAN 11
 %define COL_LRED  12
 %define COL_YELLOW 14
 %define COL_WHITE 15
@@ -54,11 +75,20 @@
 %define GS_OVER  4
 
 ; Logisches Spielfeld 256x256, Strasse x=32..223, Gruppe bei y=216.
+; HUD-Balken oben y=0..27; Spielfiguren bleiben darunter (y>=28).
 %define ROAD_L 32
 %define ROAD_R 224
 %define SQUAD_Y 216
 %define MAX_SOLDIERS 24
 %define GATE_X2 99              ; Torwert-Sentinel: Soldaten verdoppeln
+
+; Dirty-Bits in ST_DIRTY
+%define DIRTY_FULL    1         ; Vollbild neu zeichnen
+%define DIRTY_OVERLAY 2         ; Overlay-Box (einmal) zeichnen
+%define DIRTY_HUD     4         ; alle HUD-Felder erzwingen
+%define DIRTY_SQUAD   8         ; Gruppe wurde per Eingabe bewegt
+%define DIRTY_BEEP_HIT 16       ; Treffer-Piepton nach dem Zeichnen
+%define DIRTY_BEEP_GOOD 32      ; Belohnungs-Piepton nach dem Zeichnen
 
 ; Zustand im DGROUP ab 88h
 %define ST_WIN      0x88        ; dw Fensterhandle, 0 = keins
@@ -79,24 +109,27 @@
 %define ST_DIST     0x9c        ; dw zurueckgelegte Strecke im Level
 %define ST_RNG      0x9e        ; dw Zufallszustand (LCG)
 %define ST_SQUAD_X  0xa0        ; db Gruppenmitte x (logisch)
-%define ST_SCROLL   0xa1        ; db Scrollphase fuer Strassenmarkierung
-%define ST_MUZZLE   0xa2        ; db Muendungsfeuer-Phase
-%define ST_FLASH    0xa3        ; db Trefferblitz-Phase
+%define ST_SCROLL   0xa1        ; db Scrollphase fuer Markierungen
+%define ST_FX       0xa2        ; db Muendungsfeuer (low) + Blitz (high)
+%define ST_DIRTY    0xa3        ; db DIRTY_*-Bits
 %define ST_TX       0xa4        ; dw Textcursor x (Bildschirm)
-%define ST_TY       0xa6        ; dw Textcursor y (Bildschirm)
-%define ST_TCOL     0xa8        ; db Textfarbe
-%define ST_TSCALE   0xa9        ; db Textskalierung
-%define ST_TMP1     0xaa        ; db Arbeitsbyte
-%define ST_TMP2     0xab        ; db Arbeitsbyte
-%define ST_TMPW     0xac        ; dw Arbeitswort
-%define ST_TMPW2    0xae        ; dw Arbeitswort
+%define ST_TY       0xa6        ; dw Textcursor y (Bildschirm, Grundlinie)
+%define ST_TFONT    0xa8        ; db Textfarbe (low) + Punktgroesse-8 (high)
+%define ST_HUD_SCORE 0xa9       ; dw zuletzt gezeichneter Punktestand
+%define ST_TMP1     0xab        ; db Arbeitsbyte
+%define ST_TMP2     0xac        ; db Arbeitsbyte
+%define ST_TMP3     0xad        ; db Arbeitsbyte (Richtung/Phase)
+%define ST_PREV_SQUAD_X 0xae    ; db Gruppen-x vor Eingabe-Bewegung
+%define ST_HUD_LEVEL 0xaf       ; db zuletzt gezeichnetes Level
 ; Figuren-Arrays, hp=0 bzw. Sentinel = inaktiv
 %define ENEMIES     0xb0        ; 8 Gegner a 3 Byte: x, y, hp
 %define BULLETS     0xc8        ; 10 Schuesse a 2 Byte: x, y (x=255 frei)
 %define BARRELS     0xdc        ; 3 Faesser a 4 Byte: x, y, hp, Belohnung
 %define GATE        0xe8        ; 1 Torpaar: y, links, rechts, aktiv
 %define FLOATERS    0xec        ; 3 Schadenszahlen a 4 Byte: x, y, wert, ttl
-; 0f8h..0ffh frei
+%define NUMBUF      0xf8        ; 6 Byte Zahlenpuffer fuer GrDrawText
+%define ST_HUD_PROG 0xfe        ; db zuletzt gezeichneter Fortschritt
+%define ST_HUD_WS   0xff        ; db Waffe (2 Bit) + Soldaten (5 Bit), alt
 
 G1_METHOD 0x0a01, app_open
 G1_METHOD 0x0a03, app_close
@@ -111,6 +144,14 @@ G1_METHOD MSG_GAME_TICK, game_tick
 app_open:
  push es
  pop ds
+ ; Eintrittsregister sichern: ObjCallSuperNoLock braucht AX=0A01h
+ ; (Nachricht) unveraendert, wie in Johannes' laufender Schnecke-App.
+ push ax
+ push cx
+ push dx
+ push bp
+ push si
+ push di
  cmp byte [ST_MAGIC],0xa5
  je .ready
  mov byte [ST_MAGIC],0xa5
@@ -119,8 +160,15 @@ app_open:
  mov word [ST_W],400
  mov word [ST_H],480
  mov word [ST_RNG],0x2a6d
+ mov byte [ST_TFONT],0x5f        ; weiss, 13 pt als Startwert
  call reset_game
 .ready:
+ pop di
+ pop si
+ pop bp
+ pop dx
+ pop cx
+ pop ax
  mov di,PROCESS_CLASS
  KCALL 489                       ; ObjCallSuperNoLock
  retf
@@ -128,6 +176,7 @@ app_open:
 app_close:
  mov byte [ST_POLL],0
  mov word [ST_WIN],0
+ mov byte [ST_DIRTY],DIRTY_FULL|DIRTY_HUD
  xor cx,cx                       ; kein eigener Zustandsblock zu sichern
  retf
 
@@ -139,6 +188,7 @@ meta_attach:
 view_closed:
  mov byte [ST_POLL],0
  mov word [ST_WIN],0
+ mov byte [ST_DIRTY],DIRTY_FULL|DIRTY_HUD
  mov di,PROCESS_CLASS
  KCALL 489
  retf
@@ -149,6 +199,7 @@ view_exposed:
  KCALL 211                       ; GrCreateState -> DI
  mov [ST_GSTATE],di
  KCALL 446                       ; GrBeginUpdate
+ call update_bounds
  call draw_all
  KCALL 447                       ; GrEndUpdate
  mov di,[ST_GSTATE]
@@ -165,24 +216,36 @@ view_exposed:
 ; ------------------------------------------------------------ Periodischer Tick
 ; Das SDK belegt keinen Timer-Start. Ersatz: Selbstnachricht an den eigenen
 ; Prozess, dazwischen TimerSleep. Siehe README, Abschnitt Annahmen.
+; Gezeichnet wird nur, was sich geaendert hat (Dirty Rects); im Titel-,
+; Pause-, Sieg- und Game-Over-Zustand zeichnet der Tick nichts, solange
+; kein Dirty-Bit gesetzt ist.
 game_tick:
- cmp byte [ST_POLL],0
- je .done
+ cmp byte [ST_POLL],1            ; 0=aus, 2=Tick laeuft schon (synchron
+ jne .done                       ; zugestellt, wie Schnecke-App abfangen)
  cmp word [ST_WIN],0
- je .done
+ je .stop
+ mov byte [ST_POLL],2
  cmp byte [ST_STATE],GS_PLAY
- jne .redraw
- call update_game
-.redraw:
- call redraw_window
+ jne .idle
+ call tick_play
+ jmp .sleep
+.idle:
+ cmp byte [ST_DIRTY],0
+ je .sleep
+ call redraw_window              ; nur Overlay/Vollbild nach Zustandswechsel
+.sleep:
  mov ax,4                        ; ca. 15 Ticks/s bei 60 Ticks/s (Annahme)
  KCALL 184                       ; TimerSleep
- cmp byte [ST_POLL],0
- je .done
+ cmp byte [ST_POLL],2            ; waehrend Sleep geschlossen?
+ jne .done
+ mov byte [ST_POLL],1
  cmp word [ST_WIN],0
- je .done
+ je .stop
  call queue_tick
 .done:
+ retf
+.stop:
+ mov byte [ST_POLL],0
  retf
 
 queue_tick:
@@ -196,16 +259,132 @@ queue_tick:
  KCALL 169                       ; ObjMessage
  ret
 
+; Ein Spieltick mit Dirty Rects. Reihenfolge ist wichtig, damit die
+; Objekte moeglichst kurz unsichtbar sind:
+; 1. Scroll +2 und Scroll-Markierungen korrigieren (Objekte stehen noch),
+; 2. alte Objekt-Rechtecke mit Hintergrund uebermalen (neuer Scroll),
+; 3. Spiellogik (bewegt alles), Objekte sofort neu zeichnen,
+; 4. geaenderte HUD-Felder, ggf. Overlay, Pieptoene erst danach.
+tick_play:
+ cmp word [ST_WIN],0
+ je .done
+ mov di,[ST_WIN]
+ KCALL 211                       ; GrCreateState -> DI
+ mov [ST_GSTATE],di
+ call update_bounds              ; AL=1 bei Groessenaenderung
+ cmp al,0
+ jne .full
+ test byte [ST_DIRTY],DIRTY_FULL
+ jnz .full
+ add byte [ST_SCROLL],2
+ add word [ST_DIST],2
+ call scroll_markings
+ call erase_dynamic
+ call update_game
+ call draw_dynamic
+ call hud_update
+ test byte [ST_DIRTY],DIRTY_OVERLAY
+ jz .clear
+ call draw_overlay
+.clear:
+ call play_pending_beeps
+ mov byte [ST_DIRTY],0
+ jmp .destroy
+.full:
+ add byte [ST_SCROLL],2
+ add word [ST_DIST],2
+ call update_game
+ call draw_all                   ; loescht Dirty-Bits bis auf Pieptoene
+ call play_pending_beeps
+ mov byte [ST_DIRTY],0
+.destroy:
+ mov di,[ST_GSTATE]
+ KCALL 212                       ; GrDestroyState
+.done:
+ ret
+
+; Neuzeichnen nach Eingabe/Zustandswechsel: nur das Noetige.
 redraw_window:
  cmp word [ST_WIN],0
  je .done
  mov di,[ST_WIN]
  KCALL 211                       ; GrCreateState -> DI
  mov [ST_GSTATE],di
+ call update_bounds
+ cmp al,0
+ jne .full
+ test byte [ST_DIRTY],DIRTY_FULL
+ jnz .full
+ test byte [ST_DIRTY],DIRTY_SQUAD
+ jz .overlay
+ cmp byte [ST_STATE],GS_PLAY
+ jne .overlay
+ ; Gruppe wurde bewegt: altes Rechteck loeschen, Dynamik neu zeichnen
+ ; (Objekte im Rechteck wuerden sonst bis zum naechsten Tick fehlen).
+ call erase_squad_patch
+ call draw_dynamic
+ and byte [ST_DIRTY],~DIRTY_SQUAD & 0xff
+.overlay:
+ test byte [ST_DIRTY],DIRTY_OVERLAY
+ jz .hud
+ call draw_overlay
+ and byte [ST_DIRTY],~DIRTY_OVERLAY & 0xff
+.hud:
+ test byte [ST_DIRTY],DIRTY_HUD
+ jz .destroy
+ call hud_update                 ; loescht DIRTY_HUD selbst
+ jmp .destroy
+.full:
  call draw_all
+.destroy:
  mov di,[ST_GSTATE]
  KCALL 212                       ; GrDestroyState
 .done:
+ ret
+
+; Fenstergröße lesen; AL=1, wenn sie sich geaendert hat (dann Vollbild).
+update_bounds:
+ push bx
+ push cx
+ push dx
+ push si
+ push bp
+ mov di,[ST_GSTATE]
+ KCALL 440                       ; GrGetWinBounds -> AX,BX,CX,DX
+ sub cx,ax
+ sub dx,bx
+ cmp cx,200
+ jb .fallback_w
+ cmp cx,2048
+ ja .fallback_w
+ jmp .width_ok
+.fallback_w:
+ mov cx,480
+.width_ok:
+ cmp dx,240
+ jb .fallback_h
+ cmp dx,2048
+ ja .fallback_h
+ jmp .height_ok
+.fallback_h:
+ mov dx,560
+.height_ok:
+ xor al,al
+ cmp cx,[ST_W]
+ je .same_w
+ mov [ST_W],cx
+ mov al,1
+.same_w:
+ cmp dx,[ST_H]
+ je .same_h
+ mov [ST_H],dx
+ mov al,1
+.same_h:
+ pop bp
+ pop si
+ pop dx
+ pop cx
+ pop bx
  ret
 
 ; ------------------------------------------------------------------ Spielstart
@@ -223,13 +402,14 @@ reset_game:
 reset_level:
  mov word [ST_DIST],0
  mov byte [ST_SQUAD_X],128
+ mov byte [ST_PREV_SQUAD_X],128
  mov byte [ST_SCROLL],0
  mov byte [ST_FIRE_CD],0
  mov byte [ST_SPAWN_CD],20
  mov byte [ST_BARREL_CD],70
  mov byte [ST_GATE_CD],45
- mov byte [ST_MUZZLE],0
- mov byte [ST_FLASH],0
+ mov byte [ST_FX],0
+ mov byte [ST_DIRTY],DIRTY_FULL|DIRTY_HUD
  xor bx,bx
 .clear_enemies:
  mov byte [ENEMIES+bx+2],0
@@ -258,6 +438,8 @@ reset_level:
  ret
 
 start_play:
+ cmp byte [ST_STATE],GS_PLAY
+ je .already                     ; Leertaste/Klick im Spiel ignorieren
  cmp byte [ST_STATE],GS_WIN
  je .next_level
  cmp byte [ST_STATE],GS_PAUSE
@@ -272,6 +454,8 @@ start_play:
  ret
 .resume:
  mov byte [ST_STATE],GS_PLAY
+ mov byte [ST_DIRTY],DIRTY_FULL|DIRTY_HUD
+.already:
  ret
 
 ; Zufallszahl: LCG, Rueckgabe AL. Zerstoert AX/BX.
@@ -295,15 +479,18 @@ rand_road_x:
  ret
 
 ; --------------------------------------------------------------------- Eingabe
-; Annahme spaeterer PC/GEOS-Versionen: CX=Zeichen (CL), DX=Flags
-; (DL Bit 7 = Taste losgelassen), BP=Scan/Toggle.
+; Annahme spaeterer PC/GEOS-Versionen: CX=Zeichen (CL), DX=Flags,
+; BP=Scan/Toggle. Im DOSBox-Test mit deutschem GeoWorks 1.2.8 kamen
+; Druck und Loslassen beide als Zeichen an (DL-Bit7 traegt nicht);
+; die Steuerung ist darauf ausgelegt (P pausiert nur, Leertaste im
+; Spiel wird ignoriert, kleine Schrittweite).
 kbd_char:
  test dl,0x80
  jnz .done                       ; Loslassen ignorieren
  mov al,cl
- cmp al,0x1c                     ; Pfeil links (falls so geliefert)
+ cmp al,0x93                     ; VC_LEFT (wie Schnecke-App)
  je .left
- cmp al,0x1d                     ; Pfeil rechts (falls so geliefert)
+ cmp al,0x92                     ; VC_RIGHT
  je .right
  cmp al,'a'
  jb .upper
@@ -331,7 +518,8 @@ kbd_char:
 .left:
  cmp byte [ST_STATE],GS_PLAY
  jne .done
- sub byte [ST_SQUAD_X],10
+ call note_squad_move
+ sub byte [ST_SQUAD_X],6
  cmp byte [ST_SQUAD_X],48
  jae .redraw
  mov byte [ST_SQUAD_X],48
@@ -339,7 +527,8 @@ kbd_char:
 .right:
  cmp byte [ST_STATE],GS_PLAY
  jne .done
- add byte [ST_SQUAD_X],10
+ call note_squad_move
+ add byte [ST_SQUAD_X],6
  cmp byte [ST_SQUAD_X],207
  jbe .redraw
  mov byte [ST_SQUAD_X],207
@@ -349,13 +538,9 @@ kbd_char:
  jmp .redraw
 .pause:
  cmp byte [ST_STATE],GS_PLAY
- je .pause_on
- cmp byte [ST_STATE],GS_PAUSE
- jne .done
- mov byte [ST_STATE],GS_PLAY
- jmp .redraw
-.pause_on:
+ jne .done                       ; nur pausieren, weiter mit Leertaste
  mov byte [ST_STATE],GS_PAUSE
+ or byte [ST_DIRTY],DIRTY_OVERLAY
  jmp .redraw
 .restart:
  call reset_game
@@ -365,6 +550,17 @@ kbd_char:
 .done:
  retf
 
+; Vor einer Eingabe-Bewegung die alte Gruppenposition merken, damit nur
+; ihr Rechteck geloescht werden muss (kein Vollbild, kein Geisterbild).
+note_squad_move:
+ test byte [ST_DIRTY],DIRTY_SQUAD
+ jnz .done
+ mov al,[ST_SQUAD_X]
+ mov [ST_PREV_SQUAD_X],al
+ or byte [ST_DIRTY],DIRTY_SQUAD
+.done:
+ ret
+
 ; Annahme: CX=x, DX=y der Auswahl. Klick startet bzw. setzt die Gruppe
 ; auf die angeklickte x-Position (Maussteuerung links/rechts).
 start_select:
@@ -373,6 +569,7 @@ start_select:
  call start_play
  jmp .redraw
 .move:
+ call note_squad_move
  mov ax,cx                       ; logisch x = CX*256/W
  mov cx,256
  mul cx                          ; DX:AX = CX*256
@@ -416,17 +613,30 @@ speaker_beep:
  out 0x61,al
  ret
 
+; Pieptoene nur vormerken: speaker_beep schlaeft kurz, das darf nicht
+; zwischen Loeschen und Neuzeichnen der Objekte passieren.
 beep_hit:
-%if USE_SPEAKER_BEEP
- mov ax,2712                     ; ca. 440 Hz
- call speaker_beep
-%endif
+ or byte [ST_DIRTY],DIRTY_BEEP_HIT
  ret
 
 beep_good:
+ or byte [ST_DIRTY],DIRTY_BEEP_GOOD
+ ret
+
+play_pending_beeps:
 %if USE_SPEAKER_BEEP
+ test byte [ST_DIRTY],DIRTY_BEEP_GOOD
+ jz .hit
+ and byte [ST_DIRTY],~DIRTY_BEEP_GOOD & 0xff
  mov ax,1356                     ; ca. 880 Hz
  call speaker_beep
+.hit:
+ test byte [ST_DIRTY],DIRTY_BEEP_HIT
+ jz .done
+ and byte [ST_DIRTY],~DIRTY_BEEP_HIT & 0xff
+ mov ax,2712                     ; ca. 440 Hz
+ call speaker_beep
+.done:
 %endif
  ret
 
@@ -495,6 +705,7 @@ add_soldiers:
  cmp al,0
  jne .done
  mov byte [ST_STATE],GS_OVER
+ or byte [ST_DIRTY],DIRTY_OVERLAY
 .done:
  ret
 
@@ -548,7 +759,7 @@ spawn_enemy:
  call rand_road_x
  pop bx
  mov [ENEMIES+bx],al
- mov byte [ENEMIES+bx+1],24
+ mov byte [ENEMIES+bx+1],30      ; unterhalb des HUD-Balkens
  push bx
  call enemy_hp
  pop bx
@@ -569,7 +780,7 @@ spawn_barrel:
  call rand_road_x
  pop bx
  mov [BARRELS+bx],al
- mov byte [BARRELS+bx+1],20
+ mov byte [BARRELS+bx+1],38      ; Belohnungssymbol bleibt unter HUD
  push bx
  call rand
  pop bx
@@ -607,7 +818,7 @@ spawn_gate:
  mov [GATE+1],al
  mov al,[cs:gate_table+bx+1]
  mov [GATE+2],al
- mov byte [GATE],24
+ mov byte [GATE],34              ; Pfostenkappen unterhalb des HUD
  mov byte [GATE+3],1
 .done:
  ret
@@ -622,7 +833,8 @@ fire_bullets:
  mov bl,[ST_WEAPON]
  mov al,[cs:fire_interval+bx]
  mov [ST_FIRE_CD],al
- mov byte [ST_MUZZLE],2
+ and byte [ST_FX],0xf0
+ or byte [ST_FX],2               ; Muendungsfeuer 2 Ticks
  xor ah,ah
  mov al,[ST_SOLDIERS]
  cmp al,6
@@ -663,23 +875,24 @@ fire_bullets:
  pop bp
  ret
 
-; Ein Spieltick (nur im Zustand GS_PLAY)
+; Ein Spieltick (nur im Zustand GS_PLAY). Scroll/Strecke hat tick_play
+; schon erhoeht (Markierungen und Loeschrechtecke brauchen den neuen
+; Scroll, bevor die Objekte bewegt werden).
 update_game:
- add byte [ST_SCROLL],2
- add word [ST_DIST],2
- cmp byte [ST_MUZZLE],0
- je .muzzle_done
- dec byte [ST_MUZZLE]
+ test byte [ST_FX],0x0f
+ jz .muzzle_done
+ dec byte [ST_FX]
 .muzzle_done:
- cmp byte [ST_FLASH],0
- je .flash_done
- dec byte [ST_FLASH]
+ test byte [ST_FX],0xf0
+ jz .flash_done
+ sub byte [ST_FX],0x10
 .flash_done:
  ; Ziel erreicht?
  call level_target
  cmp [ST_DIST],ax
  jb .not_won
  mov byte [ST_STATE],GS_WIN
+ or byte [ST_DIRTY],DIRTY_OVERLAY
  mov ax,100
  call add_score
  call beep_good
@@ -738,9 +951,9 @@ update_bullets:
  cmp byte [BULLETS+bx],255
  je .next
  sub byte [BULLETS+bx+1],7
- cmp byte [BULLETS+bx+1],16
+ cmp byte [BULLETS+bx+1],30
  jae .collide
- mov byte [BULLETS+bx],255       ; oben raus
+ mov byte [BULLETS+bx],255       ; oben raus (unter HUD-Balken)
  jmp .next
 .collide:
  push bx
@@ -892,7 +1105,8 @@ update_enemies:
  cmp al,26
  ja .next
  mov byte [ENEMIES+bx+2],0
- mov byte [ST_FLASH],3
+ and byte [ST_FX],0x0f
+ or byte [ST_FX],0x30            ; Trefferblitz 3 Ticks
  mov al,[ST_SQUAD_X]
  mov ah,SQUAD_Y-14
  push bx
@@ -938,7 +1152,8 @@ update_barrels:
  cmp al,20
  ja .next
  mov byte [BARRELS+bx+2],0
- mov byte [ST_FLASH],3
+ and byte [ST_FX],0x0f
+ or byte [ST_FX],0x30            ; Trefferblitz 3 Ticks
  mov al,-1
  push bx
  call add_soldiers
@@ -1004,8 +1219,9 @@ update_floaters:
  ret
 
 ; ----------------------------------------------------------------- Zeichenbasis
-; Alle Zeichenroutinen: DI = GState, DS = DGROUP, BP/SI/DI bleiben erhalten,
-; AX/BX/CX/DX duerfen zerstoert werden.
+; Alle Zeichenroutinen: DS = DGROUP, BP/SI bleiben erhalten,
+; AX/BX/CX/DX duerfen zerstoert werden, DI ist danach das GState-Handle.
+; Das GState-Handle wird in jedem Wrapper frisch aus dem Zustand geladen.
 set_color:                        ; AL = Palettenindex (Flaeche)
  push ax
  push bx
@@ -1015,6 +1231,7 @@ set_color:                        ; AL = Palettenindex (Flaeche)
  push bp
  push di
  xor ah,ah
+ mov di,[ST_GSTATE]
  KCALL 355                       ; GrSetAreaColor
  pop di
  pop bp
@@ -1034,6 +1251,7 @@ set_line_color:                   ; AL = Palettenindex (Linie)
  push bp
  push di
  xor ah,ah
+ mov di,[ST_GSTATE]
  KCALL 346                       ; GrSetLineColor
  pop di
  pop bp
@@ -1050,6 +1268,7 @@ fill_rect:                        ; AX=x BX=y CX=Breite DX=Hoehe (Bildschirm)
  push di
  add cx,ax
  add dx,bx
+ mov di,[ST_GSTATE]
  KCALL 336                       ; GrFillRect
  pop di
  pop si
@@ -1062,6 +1281,7 @@ draw_frame:                       ; AX=x BX=y CX=Breite DX=Hoehe (Bildschirm)
  push di
  add cx,ax
  add dx,bx
+ mov di,[ST_GSTATE]
  KCALL 316                       ; GrDrawRect
  pop di
  pop si
@@ -1074,6 +1294,7 @@ draw_ellipse:                     ; AX=x BX=y CX=Breite DX=Hoehe (Bildschirm)
  push di
  add cx,ax
  add dx,bx
+ mov di,[ST_GSTATE]
  KCALL 324                       ; GrDrawEllipse
  pop di
  pop si
@@ -1134,7 +1355,7 @@ fill_lrect:
  mov cx,[bp-10]
  mov dx,[bp-12]
  call fill_rect
- add sp,14
+ add sp,12               ; 7 Lokale, x schon per pop entfernt
  pop bp
  ret
 
@@ -1170,7 +1391,7 @@ frame_lrect:
  mov cx,[bp-10]
  mov dx,[bp-12]
  call draw_frame
- add sp,14
+ add sp,12               ; 7 Lokale, x schon per pop entfernt
  pop bp
  ret
 
@@ -1206,11 +1427,118 @@ ellipse_lrect:
  mov cx,[bp-10]
  mov dx,[bp-12]
  call draw_ellipse
- add sp,14
+ add sp,12               ; 7 Lokale, x schon per pop entfernt
  pop bp
  ret
 
-; Text an logischer Position setzen: AX=x BX=y (logisch)
+; ------------------------------------------------------- Systemschrift Berkeley
+; Alle Texte: GrSetFont (366) mit Font-ID 0202h, GrSetTextColor (359),
+; GrDrawText (330). Schriftgroesse haengt an der Fensterbreite, damit
+; kleines Fenster lesbar bleibt und grosses nicht ueberlaeuft.
+set_text_color:                   ; AL = Palettenindex
+ push ax
+ push bx
+ push cx
+ push dx
+ push si
+ push bp
+ push di
+ mov bl,[ST_TFONT]
+ and bl,0xf0
+ and al,0x0f
+ or bl,al
+ mov [ST_TFONT],bl
+ xor ah,ah
+ mov di,[ST_GSTATE]
+ KCALL 359                       ; GrSetTextColor
+ pop di
+ pop bp
+ pop si
+ pop dx
+ pop cx
+ pop bx
+ pop ax
+ ret
+
+set_font_pt:                      ; AL = Punktgroesse (8..39)
+ push ax
+ push bx
+ push cx
+ push dx
+ push si
+ push bp
+ push di
+ mov bl,al
+ sub bl,8
+ shl bl,1
+ shl bl,1
+ shl bl,1
+ shl bl,1
+ mov bh,[ST_TFONT]
+ and bh,0x0f
+ or bh,bl
+ mov [ST_TFONT],bh
+ mov di,[ST_GSTATE]
+ mov cx,0x0202                   ; Berkeley
+ xor dh,dh
+ mov dl,al                       ; DX = ganze Punktgroesse
+ xor ah,ah                       ; AH = Bruchteil
+ KCALL 366                       ; GrSetFont
+ pop di
+ pop bp
+ pop si
+ pop dx
+ pop cx
+ pop bx
+ pop ax
+ ret
+
+; Schriftart waehlen: AL=0 HUD, 1 Titel, 2 Torzahl, 3 klein.
+; Punktgroesse = Fensterbreite/Teiler, auf Min/Max begrenzt.
+font_kind:
+ push bx
+ push cx
+ push dx
+ xor ah,ah
+ mov bx,ax
+ add bx,bx
+ add bx,ax                       ; BX = Art*3
+ xor ah,ah
+ mov al,[cs:font_params+bx]      ; Teiler
+ mov cx,ax
+ mov ax,[ST_W]
+ xor dx,dx
+ div cx                          ; AX = Breite/Teiler
+ cmp al,[cs:font_params+bx+1]
+ jae .min_ok
+ mov al,[cs:font_params+bx+1]
+.min_ok:
+ cmp al,[cs:font_params+bx+2]
+ jbe .max_ok
+ mov al,[cs:font_params+bx+2]
+.max_ok:
+ call set_font_pt
+ pop dx
+ pop cx
+ pop bx
+ ret
+
+get_pt:                           ; AL = aktuelle Punktgroesse
+ mov al,[ST_TFONT]
+ shr al,1
+ shr al,1
+ shr al,1
+ shr al,1
+ add al,8
+ ret
+
+get_tcol:                         ; AL = aktuelle Textfarbe
+ mov al,[ST_TFONT]
+ and al,0x0f
+ ret
+
+; Textcursor auf logische Oberkante setzen: AX=x BX=y (logisch).
+; GrDrawText-y ist die Glyphen-Oberkante (DOSBox-Test 1.2.8).
 text_pos:
  push bx
  call map_x
@@ -1220,179 +1548,247 @@ text_pos:
  mov [ST_TY],ax
  ret
 
-; Ein Zeichen an ST_TX/ST_TY, Farbe ST_TCOL, Skalierung ST_TSCALE.
-text_char:                        ; AL = Zeichen (Grossbuchstaben/Ziffern)
- push bp
- mov bp,sp
- push ax                         ; [bp-2] Zeichen / Glyphenindex
- xor ax,ax
- push ax                     ; [bp-4] Zeile
- xor ax,ax
- push ax                     ; [bp-6] Spalte
- push si
- mov al,[bp-2]
- cmp al,'A'
- jb .not_alpha
- cmp al,'Z'
- ja .not_alpha
- sub al,'A'
- jmp .index
-.not_alpha:
- cmp al,'0'
- jb .punct
- cmp al,'9'
- ja .punct
- sub al,'0'
- add al,26
- jmp .index
-.punct:
- cmp al,':'
- je .i37
+; Geschaetzte Zeichenbreite in Zwanzigstel-Em (Berkeley, proportional).
+; Nur fuer Zentrierung und Cursor-Vorschub; grosszuegig, damit nichts
+; ueberlappt. AL=Zeichen -> AL=Einheiten, zerstoert nur AX.
+char_units:
+ cmp al,' '
+ je .u5
+ cmp al,'i'
+ je .u5
+ cmp al,'l'
+ je .u5
+ cmp al,'j'
+ je .u5
  cmp al,'.'
- je .i38
- cmp al,'-'
- je .i39
- cmp al,'/'
- je .i40
- cmp al,'+'
- je .i41
+ je .u5
+ cmp al,':'
+ je .u5
  cmp al,'!'
- je .i42
+ je .u5
  cmp al,'('
- je .i43
+ je .u5
  cmp al,')'
- je .i44
- cmp al,'<'
- je .i45
- cmp al,'>'
- je .i46
- cmp al,'='
- je .i47
- mov al,36                       ; Leerzeichen / unbekannt
- jmp .index
-.i37: mov al,37
- jmp .index
-.i38: mov al,38
- jmp .index
-.i39: mov al,39
- jmp .index
-.i40: mov al,40
- jmp .index
-.i41: mov al,41
- jmp .index
-.i42: mov al,42
- jmp .index
-.i43: mov al,43
- jmp .index
-.i44: mov al,44
- jmp .index
-.i45: mov al,45
- jmp .index
-.i46: mov al,46
- jmp .index
-.i47: mov al,47
-.index:
- mov [bp-2],al
- mov al,[ST_TCOL]
- call set_color
-.row:
- mov word [bp-6],0
-.column:
- xor ah,ah
- mov al,[bp-2]
- mov si,ax
- shl si,1
- shl si,1
- shl si,1
- sub si,ax                       ; Index*7
- add si,[bp-4]
- mov al,[cs:glyphs+si]
- mov cx,[bp-6]
- mov ah,16
- shr ah,cl
- test al,ah
- jz .skip
- xor ah,ah
- mov al,[ST_TSCALE]
- mul word [bp-6]
- add ax,[ST_TX]
- push ax
- xor ah,ah
- mov al,[ST_TSCALE]
- mul word [bp-4]
- mov bx,ax
- add bx,[ST_TY]
- pop ax
- xor ch,ch
- mov cl,[ST_TSCALE]
- xor dh,dh
- mov dl,[ST_TSCALE]
- call fill_rect
-.skip:
- inc word [bp-6]
- cmp word [bp-6],5
- jb .column
- inc word [bp-4]
- cmp word [bp-4],7
- jb .row
- xor ah,ah
- mov al,[ST_TSCALE]
- mov cx,6
- mul cx
- add [ST_TX],ax
- pop si
- add sp,6
- pop bp
+ je .u5
+ cmp al,'m'
+ je .u15
+ cmp al,'w'
+ je .u15
+ cmp al,'M'
+ je .u15
+ cmp al,'W'
+ je .u15
+ cmp al,'/'
+ je .u7
+ cmp al,'A'
+ jb .digit
+ cmp al,'Z'
+ ja .lower
+ mov al,16
+ ret
+.digit:
+ cmp al,'0'
+ jb .sign
+ cmp al,'9'
+ ja .lower
+ mov al,13
+ ret
+.sign:
+ cmp al,'+'
+ je .u13
+ cmp al,'-'
+ je .u13
+ mov al,12
+ ret
+.lower:
+ mov al,12                        ; Kleinbuchstaben, Umlaute, ß
+ ret
+.u5:
+ mov al,7
+ ret
+.u7:
+ mov al,9
+ ret
+.u13:
+ mov al,13
+ ret
+.u15:
+ mov al,20
  ret
 
-text_str:                         ; SI = ASCIIZ-Text im Codesegment
+; SI = ASCIIZ-Text, DS zeigt auf sein Segment. AX = Breite in Einheiten.
+est_units:
+ push bx
+ push cx
  push si
+ xor bx,bx
 .loop:
- mov al,[cs:si]
+ mov al,[si]
  test al,al
  jz .done
  inc si
- push si
- call text_char
- pop si
+ call char_units
+ xor ah,ah
+ add bx,ax
  jmp .loop
 .done:
+ mov ax,bx
+ pop si
+ pop cx
+ pop bx
+ ret
+
+units_to_px:                      ; AX Einheiten -> AX Bildschirmpunkte
+ push bx
+ push cx
+ push dx
+ mov bx,ax
+ call get_pt
+ xor ah,ah
+ mul bx                          ; DX:AX = pt*Einheiten
+ mov bx,20
+ div bx
+ pop dx
+ pop cx
+ pop bx
+ ret
+
+est_width_cs:                     ; SI = Text im Codesegment -> AX Punkte
+ push ds
+ push cs
+ pop ds
+ call est_units
+ pop ds
+ call units_to_px
+ ret
+
+est_width_buf:                    ; SI = Text im DGROUP -> AX Punkte
+ call est_units
+ call units_to_px
+ ret
+
+; Rohaufruf: AX=x BX=y SI=Text, DS und DI=GState vom Aufrufer gesetzt.
+draw_text_raw:
+ push bx
+ push cx
+ push dx
+ push si
+ push bp
+ push di
+ xor cx,cx                       ; Laenge 0 = NUL-terminiert
+ KCALL 330                       ; GrDrawText
+ pop di
+ pop bp
+ pop si
+ pop dx
+ pop cx
+ pop bx
+ ret
+
+; Text im Codesegment an ST_TX/ST_TY zeichnen, Cursor vorschieben.
+text_str:                         ; SI = ASCIIZ-Text im Codesegment
+ push si
+ call est_width_cs
+ push ax
+ mov ax,[ST_TX]
+ mov bx,[ST_TY]
+ mov di,[ST_GSTATE]
+ push ds
+ push cs
+ pop ds
+ call draw_text_raw
+ pop ds
+ pop ax
+ add [ST_TX],ax
  pop si
  ret
 
-; Zahl ohne fuehrende Nullen: AX = 0..9999
-text_num:
- push bp
- mov bp,sp
- push ax                     ; [bp-2] Rest
- xor ax,ax
- push ax                     ; [bp-4] schon Ziffer gedruckt
- mov bx,1000
- call .digit
- mov bx,100
- call .digit
- mov bx,10
- call .digit
- mov ax,[bp-2]
- add al,'0'
- call text_char
- add sp,4
- pop bp
+; Text im DGROUP (NUMBUF) an ST_TX/ST_TY zeichnen, Cursor vorschieben.
+text_buf:                         ; SI = ASCIIZ-Text im DGROUP
+ push si
+ call est_width_buf
+ push ax
+ mov ax,[ST_TX]
+ mov bx,[ST_TY]
+ mov di,[ST_GSTATE]
+ call draw_text_raw
+ pop ax
+ add [ST_TX],ax
+ pop si
  ret
-.digit:                           ; BX = Stelle
- mov ax,[bp-2]
+
+; Zahl ohne fuehrende Nullen: AX = 0..65535, ueber NUMBUF gezeichnet.
+text_num:
+ push bx
+ push cx
+ push dx
+ push si
+ mov si,NUMBUF+5
+ mov byte [si],0
+ mov bx,10
+.loop:
  xor dx,dx
- div bx                          ; AX = Ziffer, DX = Rest
- mov [bp-2],dx
- cmp ax,0
- jne .print
- cmp word [bp-4],0
- je .skip                        ; fuehrende Null auslassen
-.print:
- mov word [bp-4],1
- add al,'0'
- call text_char
-.skip:
+ div bx                          ; AX = Quotient, DX = Rest
+ add dl,'0'
+ dec si
+ mov [si],dl
+ test ax,ax
+ jnz .loop
+ call text_buf
+ pop si
+ pop dx
+ pop cx
+ pop bx
+ ret
+
+; Geschaetzte Breite einer Zahl: AX = Wert -> AX Punkte
+num_width:
+ push bx
+ push cx
+ push dx
+ mov cx,1
+.loop:
+ cmp ax,10
+ jb .done
+ xor dx,dx
+ mov bx,10
+ div bx
+ inc cx
+ jmp .loop
+.done:
+ mov ax,cx
+ mov bx,13
+ mul bx                          ; Einheiten = Ziffern*13
+ call units_to_px
+ pop dx
+ pop cx
+ pop bx
+ ret
+
+; Geschaetzte Breite einer vorzeichenbehafteten Zahl: AL -> AX Punkte
+signed_width:
+ cmp al,GATE_X2
+ je .x2
+ push bx
+ cmp al,0
+ jge .pos
+ neg al
+.pos:
+ xor ah,ah
+ call num_width
+ mov bx,ax
+ call get_pt
+ xor ah,ah
+ mov cx,ax
+ shr cx,1
+ shr cx,1
+ sub ax,cx                       ; Vorzeichen ca. 13/20 Em
+ add ax,bx
+ pop bx
+ ret
+.x2:
+ mov si,str_x2
+ call est_width_cs
  ret
 
 ; Vorzeichenbehaftetes Byte: AL = -128..127, GATE_X2 zeigt X2
@@ -1402,8 +1798,8 @@ text_signed:
  cmp al,0
  jge .plus
  push ax
- mov al,'-'
- call text_char
+ mov si,str_minus
+ call text_str
  pop ax
  neg al
  xor ah,ah
@@ -1411,8 +1807,8 @@ text_signed:
  ret
 .plus:
  push ax
- mov al,'+'
- call text_char
+ mov si,str_plus
+ call text_str
  pop ax
  xor ah,ah
  call text_num
@@ -1422,173 +1818,1373 @@ text_signed:
  call text_str
  ret
 
+; Text zentriert: AX=Mitte x, BX=oben y (logisch), SI=Text im Codesegment
+text_center_str:
+ push ax
+ push bx
+ call est_width_cs
+ mov cx,ax
+ pop bx
+ pop ax
+ push cx
+ call text_pos
+ pop cx
+ shr cx,1
+ sub [ST_TX],cx
+ call text_str
+ ret
+
+; Zahl zentriert: AX=Mitte x, BX=oben y (logisch), DX=Wert
+text_center_num:
+ push bp
+ mov bp,sp
+ push dx                         ; [bp-2] Wert
+ push ax                         ; [bp-4] Mitte
+ push bx                         ; [bp-6] y
+ mov ax,dx
+ call num_width
+ mov cx,ax
+ mov ax,[bp-4]
+ mov bx,[bp-6]
+ push cx
+ call text_pos
+ pop cx
+ shr cx,1
+ sub [ST_TX],cx
+ mov ax,[bp-2]
+ call text_num
+ add sp,6
+ pop bp
+ ret
+
+; Vorzeichenzahl zentriert: AX=Mitte x, BX=oben y (logisch), DL=Wert
+text_center_signed:
+ push bp
+ mov bp,sp
+ push dx                         ; [bp-2] Wert
+ push ax                         ; [bp-4] Mitte
+ push bx                         ; [bp-6] y
+ mov al,dl
+ call signed_width
+ mov cx,ax
+ mov ax,[bp-4]
+ mov bx,[bp-6]
+ push cx
+ call text_pos
+ pop cx
+ shr cx,1
+ sub [ST_TX],cx
+ mov al,[bp-2]
+ call text_signed
+ add sp,6
+ pop bp
+ ret
+
+; Wie text_center_signed, aber mit schwarzem Schatten (Tor-/Schadenszahlen).
+; Textfarbe und Schrift vorher setzen.
+text_center_signed_shadow:
+ push bp
+ mov bp,sp
+ push dx                         ; [bp-2] Wert
+ push ax                         ; [bp-4] Mitte
+ push bx                         ; [bp-6] y
+ xor ax,ax
+ push ax                         ; [bp-8] Farbe
+ push ax                         ; [bp-10] Cursor x
+ push ax                         ; [bp-12] Cursor y
+ mov al,[bp-2]
+ call signed_width
+ mov cx,ax
+ mov ax,[bp-4]
+ mov bx,[bp-6]
+ push cx
+ call text_pos
+ pop cx
+ shr cx,1
+ sub [ST_TX],cx
+ call get_tcol
+ mov [bp-8],al
+ mov ax,[ST_TX]
+ mov [bp-10],ax
+ mov ax,[ST_TY]
+ mov [bp-12],ax
+ mov al,COL_BLACK
+ call set_text_color
+ inc word [ST_TX]
+ inc word [ST_TY]
+ mov al,[bp-2]
+ call text_signed
+ mov ax,[bp-10]
+ mov [ST_TX],ax
+ mov ax,[bp-12]
+ mov [ST_TY],ax
+ mov al,[bp-8]
+ call set_text_color
+ mov al,[bp-2]
+ call text_signed
+ add sp,12
+ pop bp
+ ret
+
+; Zahl zentriert mit Schatten: AX=Mitte x, BX=oben y, DX=Wert
+text_center_num_shadow:
+ push bp
+ mov bp,sp
+ push dx                         ; [bp-2] Wert
+ push ax                         ; [bp-4] Mitte
+ push bx                         ; [bp-6] y
+ xor ax,ax
+ push ax                         ; [bp-8] Farbe
+ push ax                         ; [bp-10] Cursor x
+ push ax                         ; [bp-12] Cursor y
+ mov ax,[bp-2]
+ call num_width
+ mov cx,ax
+ mov ax,[bp-4]
+ mov bx,[bp-6]
+ push cx
+ call text_pos
+ pop cx
+ shr cx,1
+ sub [ST_TX],cx
+ call get_tcol
+ mov [bp-8],al
+ mov ax,[ST_TX]
+ mov [bp-10],ax
+ mov ax,[ST_TY]
+ mov [bp-12],ax
+ mov al,COL_BLACK
+ call set_text_color
+ inc word [ST_TX]
+ inc word [ST_TY]
+ mov ax,[bp-2]
+ call text_num
+ mov ax,[bp-10]
+ mov [ST_TX],ax
+ mov ax,[bp-12]
+ mov [ST_TY],ax
+ mov al,[bp-8]
+ call set_text_color
+ mov ax,[bp-2]
+ call text_num
+ add sp,12
+ pop bp
+ ret
+
+; ------------------------------------------------------------- Hintergrund
+; paint_bg stellt den Hintergrund in einem logischen Rechteck exakt
+; wieder her (Wasser, Gehwege, Strasse, Plankenfugen, Mittelstreifen,
+; Gelaender mit Pfosten, Wasser-Glitzer) - Grundlage der Dirty Rects.
+; AX=x BX=y CX=Breite DX=Hoehe; wird auf y>=28 und das Spielfeld
+; begrenzt (HUD-Balken bleibt unangetastet).
+paint_bg:
+ push bp
+ mov bp,sp
+ push ax                         ; [bp-2] x
+ push bx                         ; [bp-4] y
+ push cx                         ; [bp-6] Breite
+ push dx                         ; [bp-8] Hoehe
+ xor ax,ax
+ push ax                         ; [bp-10] Zaehler
+ push ax                         ; [bp-12] y-Laufvariable
+ push ax                         ; [bp-14] Clip-Rechteck x
+ push ax                         ; [bp-16] Clip-Rechteck y
+ push ax                         ; [bp-18] Clip-Rechteck Breite
+ push ax                         ; [bp-20] Clip-Rechteck Hoehe
+ push ax                         ; [bp-22] Glitzer-x
+ push ax                         ; [bp-24] Glitzer-y
+ ; Begrenzen
+ mov ax,[bp-2]
+ cmp ax,0
+ jge .x_ok
+ add [bp-6],ax
+ mov word [bp-2],0
+.x_ok:
+ mov ax,[bp-4]
+ cmp ax,28
+ jge .y_ok
+ sub ax,28
+ add [bp-8],ax
+ mov word [bp-4],28
+.y_ok:
+ mov ax,[bp-2]
+ add ax,[bp-6]
+ cmp ax,256
+ jbe .r_ok
+ mov ax,256
+ sub ax,[bp-2]
+ mov [bp-6],ax
+.r_ok:
+ mov ax,[bp-4]
+ add ax,[bp-8]
+ cmp ax,256
+ jbe .b_ok
+ mov ax,256
+ sub ax,[bp-4]
+ mov [bp-8],ax
+.b_ok:
+ cmp word [bp-6],0
+ jle .finish
+ cmp word [bp-8],0
+ jle .finish
+ ; Grundbaender: Wasser / Gehweg / Strasse / Gehweg / Wasser
+ mov si,bg_bands
+.band_loop:
+ mov al,[cs:si]
+ cmp al,255
+ je .seams
+ mov al,[cs:si+2]
+ call set_color
+ xor ah,ah
+ mov al,[cs:si]
+ mov bx,[bp-4]
+ xor ch,ch
+ mov cl,[cs:si+1]
+ mov dx,[bp-8]
+ push si
+ call .fill_clip
+ pop si
+ add si,3
+ jmp .band_loop
+.seams:
+ mov ax,[bp-2]
+ add ax,[bp-6]
+ cmp ax,32
+ jle .dashes                     ; Patch nur im Wasser links
+ cmp word [bp-2],224
+ jge .dashes                     ; Patch nur im Wasser rechts
+ ; Plankenfugen alle 32, scrollen mit
+ mov al,[ST_SCROLL]
+ and al,31
+ xor ah,ah
+ sub ax,[bp-4]
+ and ax,31
+ add ax,[bp-4]
+ mov [bp-12],ax
+.seam_loop:
+ mov ax,[bp-4]
+ add ax,[bp-8]
+ cmp [bp-12],ax
+ jae .dashes
+ mov al,COL_DGRAY
+ call set_color
+ mov ax,32
+ mov bx,[bp-12]
+ mov cx,192
+ mov dx,2
+ call .fill_clip
+ add word [bp-12],32
+ jmp .seam_loop
+.dashes:
+ mov ax,[bp-2]
+ add ax,[bp-6]
+ cmp ax,124
+ jle .rails                      ; Patch links vom Mittelstreifen
+ cmp word [bp-2],132
+ jge .rails                      ; Patch rechts vom Mittelstreifen
+ ; Mittelstreifen: Strich 24, Luecke 24, Phase aus der Strecke
+ mov ax,[ST_DIST]
+ xor dx,dx
+ mov bx,48
+ div bx                          ; DX = Phase 0..47
+ mov ax,[bp-4]
+ sub ax,dx
+ add ax,480
+ xor dx,dx
+ mov bx,48
+ div bx                          ; DX = Rest
+ mov ax,[bp-4]
+ sub ax,dx
+ mov [bp-12],ax
+.dash_loop:
+ mov ax,[bp-4]
+ add ax,[bp-8]
+ cmp [bp-12],ax
+ jae .rails
+ mov al,COL_WHITE
+ call set_color
+ mov ax,126
+ mov bx,[bp-12]
+ mov cx,4
+ mov dx,24
+ call .fill_clip
+ add word [bp-12],48
+ jmp .dash_loop
+.rails:
+ cmp word [bp-2],32
+ jl .rails_do
+ mov ax,[bp-2]
+ add ax,[bp-6]
+ cmp ax,224
+ jg .rails_do
+ jmp .glitter                    ; Patch ganz auf der Strasse
+.rails_do:
+ mov al,COL_RED
+ call set_color
+ mov ax,25
+ mov bx,[bp-4]
+ mov cx,3
+ mov dx,[bp-8]
+ call .fill_clip
+ mov ax,228
+ mov bx,[bp-4]
+ mov cx,3
+ mov dx,[bp-8]
+ call .fill_clip
+ mov al,COL_LRED
+ call set_color
+ mov ax,25
+ mov bx,[bp-4]
+ mov cx,1
+ mov dx,[bp-8]
+ call .fill_clip
+ mov ax,228
+ mov bx,[bp-4]
+ mov cx,1
+ mov dx,[bp-8]
+ call .fill_clip
+ mov al,COL_GRAY
+ call set_color
+ mov ax,31
+ mov bx,[bp-4]
+ mov cx,1
+ mov dx,[bp-8]
+ call .fill_clip
+ mov ax,224
+ mov bx,[bp-4]
+ mov cx,1
+ mov dx,[bp-8]
+ call .fill_clip
+ ; Gelaenderpfosten alle 32, scrollen mit
+ mov al,[ST_SCROLL]
+ and al,31
+ xor ah,ah
+ sub ax,[bp-4]
+ and ax,31
+ add ax,[bp-4]
+ mov [bp-12],ax
+.post_loop:
+ mov ax,[bp-4]
+ add ax,[bp-8]
+ cmp [bp-12],ax
+ jae .glitter
+ mov al,COL_RED
+ call set_color
+ mov ax,23
+ mov bx,[bp-12]
+ mov cx,6
+ mov dx,4
+ call .fill_clip
+ mov ax,227
+ mov bx,[bp-12]
+ mov cx,6
+ mov dx,4
+ call .fill_clip
+ mov al,COL_BROWN
+ call set_color
+ mov ax,23
+ mov bx,[bp-12]
+ mov cx,6
+ mov dx,1
+ call .fill_clip
+ mov ax,227
+ mov bx,[bp-12]
+ mov cx,6
+ mov dx,1
+ call .fill_clip
+ add word [bp-12],32
+ jmp .post_loop
+.glitter:
+ cmp word [bp-2],28
+ jl .glitter_do
+ mov ax,[bp-2]
+ add ax,[bp-6]
+ cmp ax,228
+ jg .glitter_do
+ jmp .finish                     ; Patch erreicht kein Wasser
+.glitter_do:
+ mov word [bp-10],0
+.glitter_loop:
+ cmp word [bp-10],8
+ jae .finish
+ mov ax,[bp-10]
+ mov bx,53
+ mul bx
+ xor bh,bh
+ mov bl,[ST_SCROLL]
+ add ax,bx
+ and ax,255
+ mov [bp-24],ax                  ; Glitzer-y
+ mov ax,[bp-24]
+ add ax,2
+ cmp ax,[bp-4]
+ jl .glitter_wave_check
+ mov ax,[bp-4]
+ add ax,[bp-8]
+ cmp [bp-24],ax
+ jle .glitter_draw
+.glitter_wave_check:
+ mov ax,[bp-24]
+ add ax,11
+ and ax,255
+ cmp ax,[bp-4]
+ jl .glitter_next
+ mov bx,[bp-4]
+ add bx,[bp-8]
+ cmp ax,bx
+ jg .glitter_next
+.glitter_draw:
+ mov ax,[bp-10]
+ mov bx,37
+ mul bx
+ xor dx,dx
+ mov bx,13
+ div bx
+ mov ax,dx
+ add ax,2
+ mov [bp-22],ax                  ; links x=2..14
+ mov al,COL_CYAN
+ call set_color
+ mov ax,[bp-22]
+ mov bx,[bp-24]
+ mov cx,5
+ mov dx,2
+ call .fill_clip
+ mov al,COL_LCYAN
+ call set_color
+ mov ax,[bp-22]
+ add ax,6
+ mov bx,[bp-24]
+ add bx,11
+ and bx,255
+ mov cx,4
+ mov dx,1
+ call .fill_clip
+ mov ax,[bp-10]
+ mov bx,29
+ mul bx
+ xor dx,dx
+ mov bx,14
+ div bx
+ mov ax,dx
+ add ax,238
+ mov [bp-22],ax                  ; rechts x=238..251
+ mov al,COL_CYAN
+ call set_color
+ mov ax,[bp-22]
+ mov bx,[bp-24]
+ mov cx,4
+ mov dx,2
+ call .fill_clip
+ mov al,COL_LCYAN
+ call set_color
+ mov ax,[bp-22]
+ sub ax,7
+ mov bx,[bp-24]
+ add bx,11
+ and bx,255
+ mov cx,4
+ mov dx,1
+ call .fill_clip
+.glitter_next:
+ inc word [bp-10]
+ jmp .glitter_loop
+.finish:
+ add sp,24
+ pop bp
+ ret
+
+; Rechteck AX/BX/CX/DX auf das paint_bg-Rechteck begrenzt fuellen.
+; Nur innerhalb von paint_bg aufrufen (nutzt dessen BP-Rahmen).
+.fill_clip:
+ mov [bp-14],ax
+ mov [bp-16],bx
+ mov [bp-18],cx
+ mov [bp-20],dx
+ mov ax,[bp-14]
+ cmp ax,[bp-2]
+ jge .clip_l
+ mov ax,[bp-2]
+ sub ax,[bp-14]
+ sub [bp-18],ax
+ mov ax,[bp-2]
+ mov [bp-14],ax
+.clip_l:
+ mov ax,[bp-16]
+ cmp ax,[bp-4]
+ jge .clip_t
+ mov ax,[bp-4]
+ sub ax,[bp-16]
+ sub [bp-20],ax
+ mov ax,[bp-4]
+ mov [bp-16],ax
+.clip_t:
+ mov ax,[bp-14]
+ add ax,[bp-18]
+ mov bx,[bp-2]
+ add bx,[bp-6]
+ cmp ax,bx
+ jbe .clip_r
+ sub bx,[bp-14]
+ mov [bp-18],bx
+.clip_r:
+ mov ax,[bp-16]
+ add ax,[bp-20]
+ mov bx,[bp-4]
+ add bx,[bp-8]
+ cmp ax,bx
+ jbe .clip_b
+ sub bx,[bp-16]
+ mov [bp-20],bx
+.clip_b:
+ cmp word [bp-18],0
+ jle .clip_done
+ cmp word [bp-20],0
+ jle .clip_done
+ mov ax,[bp-14]
+ mov bx,[bp-16]
+ mov cx,[bp-18]
+ mov dx,[bp-20]
+ call fill_lrect
+.clip_done:
+ ret
+
+; Scroll-Markierungen korrigieren: nur die verschobenen Streifen
+; (Plankenfugen, Mittelstreifen-Stuecke, Pfosten, Glitzer). Aufruf
+; nach dem Scroll-Inkrement in tick_play, vor dem Loeschen der Objekte;
+; alter Scroll = aktueller - 2.
+scroll_markings:
+ push bp
+ mov bp,sp
+ xor ax,ax
+ push ax                         ; [bp-2] alter Scroll
+ push ax                         ; [bp-4] y-Laufvariable
+ push ax                         ; [bp-6] Zaehler
+ push ax                         ; [bp-8] Glitzer-x
+ push ax                         ; [bp-10] Glitzer-y alt
+ push ax                         ; [bp-12] Glitzer-y neu
+ push ax                         ; [bp-14] Wellen-x-Versatz
+ push ax                         ; [bp-16] Punktbreite
+ mov al,[ST_SCROLL]
+ sub al,2
+ mov [bp-2],al
+ ; Plankenfugen: alte Linien loeschen, neue ziehen
+ mov al,[bp-2]
+ and al,31
+ xor ah,ah
+ mov [bp-4],ax
+.seam_erase:
+ cmp word [bp-4],256
+ jae .seam_draw
+ cmp word [bp-4],27
+ jb .seam_erase_next
+ mov al,COL_GRAY
+ call set_color
+ mov ax,32
+ mov bx,[bp-4]
+ cmp bx,28
+ jae .seam_erase_y
+ mov bx,28
+.seam_erase_y:
+ mov cx,192
+ mov dx,2
+ call fill_lrect
+.seam_erase_next:
+ add word [bp-4],32
+ jmp .seam_erase
+.seam_draw:
+ mov al,[ST_SCROLL]
+ and al,31
+ xor ah,ah
+ mov [bp-4],ax
+.seam_draw_loop:
+ cmp word [bp-4],256
+ jae .dash_patches
+ cmp word [bp-4],27
+ jb .seam_draw_next
+ mov al,COL_DGRAY
+ call set_color
+ mov ax,32
+ mov bx,[bp-4]
+ cmp bx,28
+ jae .seam_draw_y
+ mov bx,28
+.seam_draw_y:
+ mov cx,192
+ mov dx,2
+ call fill_lrect
+.seam_draw_next:
+ add word [bp-4],32
+ jmp .seam_draw_loop
+.dash_patches:
+ ; Mittelstreifen: jedes alte Strichstueck als schmaler Streifen neu
+ mov ax,[ST_DIST]
+ sub ax,2
+ xor dx,dx
+ mov bx,48
+ div bx                          ; DX = alte Phase
+ mov ax,28
+ sub ax,dx
+ add ax,480
+ xor dx,dx
+ mov bx,48
+ div bx
+ mov ax,28
+ sub ax,dx
+ mov [bp-4],ax
+.dash_loop:
+ cmp word [bp-4],256
+ jae .post_patches
+ mov ax,124
+ mov bx,[bp-4]
+ mov cx,8
+ mov dx,26
+ call paint_bg
+ add word [bp-4],48
+ jmp .dash_loop
+.post_patches:
+ ; Pfosten: kleine Rechtecke an den alten Positionen neu malen
+ mov al,[bp-2]
+ and al,31
+ xor ah,ah
+ mov [bp-4],ax
+.post_loop:
+ cmp word [bp-4],256
+ jae .glitter
+ mov ax,22
+ mov bx,[bp-4]
+ mov cx,8
+ mov dx,7
+ call paint_bg
+ mov ax,226
+ mov bx,[bp-4]
+ mov cx,8
+ mov dx,7
+ call paint_bg
+ add word [bp-4],32
+ jmp .post_loop
+.glitter:
+ mov word [bp-6],0
+.glitter_loop:
+ cmp word [bp-6],8
+ jae .finish
+ mov ax,[bp-6]
+ mov bx,53
+ mul bx
+ push ax
+ xor bh,bh
+ mov bl,[bp-2]
+ add ax,bx
+ and ax,255
+ mov [bp-10],ax
+ pop ax
+ xor bh,bh
+ mov bl,[ST_SCROLL]
+ add ax,bx
+ and ax,255
+ mov [bp-12],ax
+ mov ax,[bp-6]
+ mov bx,37
+ mul bx
+ xor dx,dx
+ mov bx,13
+ div bx
+ mov ax,dx
+ add ax,2
+ mov [bp-8],ax
+ mov word [bp-14],6
+ mov word [bp-16],5
+ call .glitter_side              ; links
+ mov ax,[bp-6]
+ mov bx,29
+ mul bx
+ xor dx,dx
+ mov bx,14
+ div bx
+ mov ax,dx
+ add ax,238
+ mov [bp-8],ax
+ mov word [bp-14],-7
+ mov word [bp-16],4
+ call .glitter_side              ; rechts
+ inc word [bp-6]
+ jmp .glitter_loop
+.finish:
+ add sp,16
+ pop bp
+ ret
+
+; Ein Glitzerpaar loeschen/zeichnen. [bp-8]=x, [bp-10]=y alt,
+; [bp-12]=y neu, [bp-14]=Wellen-x-Versatz, [bp-16]=Punktbreite. Intern.
+.glitter_side:
+ cmp word [bp-10],28
+ jb .draw_new
+ mov al,COL_BLUE
+ call set_color
+ mov ax,[bp-8]
+ mov bx,[bp-10]
+ mov cx,[bp-16]
+ mov dx,2
+ call fill_lrect
+ mov ax,[bp-8]
+ add ax,[bp-14]
+ mov bx,[bp-10]
+ add bx,11
+ and bx,255
+ cmp bx,28
+ jb .draw_new
+ mov cx,4
+ mov dx,1
+ call fill_lrect
+.draw_new:
+ cmp word [bp-12],28
+ jb .side_done
+ mov al,COL_CYAN
+ call set_color
+ mov ax,[bp-8]
+ mov bx,[bp-12]
+ mov cx,[bp-16]
+ mov dx,2
+ call fill_lrect
+ mov al,COL_LCYAN
+ call set_color
+ mov ax,[bp-8]
+ add ax,[bp-14]
+ mov bx,[bp-12]
+ add bx,11
+ and bx,255
+ cmp bx,28
+ jb .side_done
+ mov cx,4
+ mov dx,1
+ call fill_lrect
+.side_done:
+ ret
+
+; ---------------------------------------------------------- Dirty Rects loeschen
+; Alle bewegten Objekte an ihrer (noch alten) Position mit Hintergrund
+; uebermalen. Aufruf vor update_game.
+erase_dynamic:
+ cmp byte [GATE+3],0
+ je .barrels
+ xor bh,bh
+ mov bl,[GATE]
+ ; Tor bleibt bestehen? Dann nur den freigegebenen Streifen oben
+ ; loeschen, der Rest wird beim Neuzeichnen uebermalt. Verschwindet
+ ; das Tor in diesem Tick (Linie erreicht / unten raus), ganz loeschen.
+ cmp bl,SQUAD_Y-2
+ jae .gate_full
+ cmp bl,246
+ jae .gate_full
+ mov ax,29
+ sub bx,4
+ mov cx,198
+ mov dx,6
+ call paint_bg
+ jmp .barrels
+.gate_full:
+ mov ax,29
+ sub bx,5
+ mov cx,198
+ mov dx,28
+ call paint_bg
+.barrels:
+ push si
+ mov si,BARRELS
+.barrel_loop:
+ cmp si,BARRELS+12
+ jae .enemies
+ cmp byte [si+2],0
+ je .barrel_next
+ xor ah,ah
+ mov al,[si]
+ sub ax,14
+ xor bh,bh
+ mov bl,[si+1]
+ sub bx,9
+ mov cx,28
+ mov dx,28
+ push si
+ call paint_bg
+ pop si
+.barrel_next:
+ add si,4
+ jmp .barrel_loop
+.enemies:
+ mov si,ENEMIES
+.enemy_loop:
+ cmp si,ENEMIES+24
+ jae .bullets
+ cmp byte [si+2],0
+ je .enemy_next
+ xor ah,ah
+ mov al,[si]
+ sub ax,10
+ xor bh,bh
+ mov bl,[si+1]
+ sub bx,3
+ mov cx,21
+ mov dx,24
+ push si
+ call paint_bg
+ pop si
+.enemy_next:
+ add si,3
+ jmp .enemy_loop
+.bullets:
+ mov si,BULLETS
+.bullet_loop:
+ cmp si,BULLETS+20
+ jae .floaters
+ cmp byte [si],255
+ je .bullet_next
+ xor ah,ah
+ mov al,[si]
+ sub ax,3
+ xor bh,bh
+ mov bl,[si+1]
+ sub bx,2
+ mov cx,6
+ mov dx,10
+ push si
+ call paint_bg
+ pop si
+.bullet_next:
+ add si,2
+ jmp .bullet_loop
+.floaters:
+ mov si,FLOATERS
+.floater_loop:
+ cmp si,FLOATERS+12
+ jae .squad
+ cmp byte [si+3],0
+ je .floater_next
+ xor ah,ah
+ mov al,[si]
+ sub ax,11
+ xor bh,bh
+ mov bl,[si+1]
+ cmp bx,30
+ jae .floater_y
+ mov bx,30
+.floater_y:
+ sub bx,2
+ mov cx,22
+ mov dx,13
+ push si
+ call paint_bg
+ pop si
+.floater_next:
+ add si,4
+ jmp .floater_loop
+.squad:
+ pop si
+ call erase_squad_patch
+ ret
+
+; Gruppen-Rechteck loeschen (alte Position bei Eingabe-Bewegung,
+; sonst aktuelle). Enthält Formation, Zahl, Muendungsfeuer, Blitzrahmen.
+erase_squad_patch:
+ xor ah,ah
+ mov al,[ST_SQUAD_X]
+ test byte [ST_DIRTY],DIRTY_SQUAD
+ jz .current
+ mov al,[ST_PREV_SQUAD_X]
+.current:
+ sub ax,30
+ mov bx,186
+ mov cx,60
+ mov dx,64
+ call paint_bg
+ ret
+
 ; -------------------------------------------------------------------- Sprites
 ; Soldat: AX=Mitte x, BX=oben y (logisch), ST_TMP1=Helmfarbe,
-; ST_TMP2=Beinfarbe. Eigene einfache 2D-Zeichnung.
+; ST_TMP2=Uniformfarbe, ST_TMP3=0 eigene Gruppe (Gewehr nach oben),
+; 1 Gegner (Gewehr nach unten, Helmspitze, boese Brauen).
+; Eigene Zeichnung aus Rechtecken/Ellipsen mit Konturen und Schattierung.
 draw_soldier:
  push bp
  mov bp,sp
  push ax                         ; [bp-2] Mitte x
  push bx                         ; [bp-4] oben y
- ; Schatten
  mov al,COL_DGRAY
  call set_color
- mov ax,[bp-2]
- sub ax,6
- mov bx,[bp-4]
- add bx,15
+ mov ax,-6
+ mov bx,17
  mov cx,13
- mov dx,3
- call fill_lrect
- ; Beine
+ mov dx,2
+ call .rect                      ; Schatten
  mov al,[ST_TMP2]
  call set_color
- mov ax,[bp-2]
- sub ax,4
- mov bx,[bp-4]
- add bx,12
+ mov ax,-4
+ mov bx,11
  mov cx,3
  mov dx,5
- call fill_lrect
- mov ax,[bp-2]
- add ax,1
- mov bx,[bp-4]
- add bx,12
+ call .rect                      ; Bein links
+ mov ax,1
+ mov bx,11
  mov cx,3
  mov dx,5
- call fill_lrect
- ; Koerper
- mov al,COL_WHITE
- call set_color
- mov ax,[bp-2]
- sub ax,5
- mov bx,[bp-4]
- add bx,6
- mov cx,10
- mov dx,7
- call fill_lrect
- ; Gewehr
+ call .rect                      ; Bein rechts
  mov al,COL_BLACK
  call set_color
- mov ax,[bp-2]
- add ax,5
- mov bx,[bp-4]
- add bx,2
+ mov al,[ST_SCROLL]
+ shr al,1
+ shr al,1
+ and al,1
+ cmp al,0
+ je .boots_a
+ mov ax,-5
+ mov bx,15
+ mov cx,4
+ mov dx,2
+ call .rect                      ; Stiefel links gehoben
+ mov ax,1
+ mov bx,16
+ mov cx,4
+ mov dx,2
+ call .rect
+ jmp .arms
+.boots_a:
+ mov ax,-5
+ mov bx,16
+ mov cx,4
+ mov dx,2
+ call .rect
+ mov ax,1
+ mov bx,15
+ mov cx,4
+ mov dx,2
+ call .rect                      ; Stiefel rechts gehoben
+.arms:
+ mov al,[ST_TMP2]
+ call set_color
+ mov ax,-7
+ mov bx,7
  mov cx,2
- mov dx,8
- call fill_lrect
- ; Helm (Ellipse plus Fuellung)
+ mov dx,5
+ call .rect                      ; Arm links
+ mov ax,5
+ mov bx,7
+ mov cx,2
+ mov dx,5
+ call .rect                      ; Arm rechts
+ mov al,COL_BROWN
+ call set_color
+ mov ax,-7
+ mov bx,12
+ mov cx,2
+ mov dx,2
+ call .rect                      ; Hand links
+ mov ax,5
+ mov bx,11
+ mov cx,2
+ mov dx,2
+ call .rect                      ; Hand am Gewehr
+ mov al,[ST_TMP2]
+ call set_color
+ mov ax,-5
+ mov bx,6
+ mov cx,11
+ mov dx,6
+ call .rect                      ; Oberkoerper
+ mov al,COL_DGRAY
+ call set_color
+ mov ax,-3
+ mov bx,7
+ mov cx,7
+ mov dx,4
+ call .rect                      ; Weste
  mov al,[ST_TMP1]
  call set_color
- mov ax,[bp-2]
- sub ax,5
- mov bx,[bp-4]
- mov cx,10
- mov dx,6
- call fill_lrect
- mov al,[ST_TMP1]
+ mov ax,-3
+ mov bx,7
+ mov cx,7
+ mov dx,1
+ call .rect                      ; Bruststreifen
+ mov al,COL_BLACK
+ call set_color
+ mov ax,-5
+ mov bx,11
+ mov cx,11
+ mov dx,1
+ call .rect                      ; Guertel
+ mov al,COL_BLACK
  call set_line_color
- mov ax,[bp-2]
- sub ax,6
- mov bx,[bp-4]
- dec bx
- mov cx,12
- mov dx,8
- call ellipse_lrect
+ mov ax,-5
+ mov bx,6
+ mov cx,11
+ mov dx,6
+ call .frame                     ; Kontur Oberkoerper
+ mov al,COL_BROWN
+ call set_color
+ mov ax,-3
+ mov bx,3
+ mov cx,7
+ mov dx,4
+ call .rect                      ; Kopf
+ mov al,COL_BLACK
+ call set_color
+ mov ax,-2
+ mov bx,5
+ mov cx,1
+ mov dx,1
+ call .rect                      ; Auge links
+ mov ax,1
+ mov bx,5
+ mov cx,1
+ mov dx,1
+ call .rect                      ; Auge rechts
+ cmp byte [ST_TMP3],0
+ je .helmet
+ mov ax,-2
+ mov bx,4
+ mov cx,2
+ mov dx,1
+ call .rect                      ; Braue links (Gegner)
+ mov ax,1
+ mov bx,4
+ mov cx,2
+ mov dx,1
+ call .rect                      ; Braue rechts
+.helmet:
+ mov al,[ST_TMP1]
+ call set_color
+ mov ax,-5
+ mov bx,0
+ mov cx,11
+ mov dx,4
+ call .rect                      ; Helm
+ mov ax,-6
+ mov bx,3
+ mov cx,13
+ mov dx,2
+ call .rect                      ; Helmkrempe
+ mov al,COL_WHITE
+ call set_color
+ mov ax,-4
+ mov bx,1
+ mov cx,4
+ mov dx,1
+ call .rect                      ; Helmglanz
+ cmp byte [ST_TMP3],0
+ jne .spike
+ mov al,COL_YELLOW
+ call set_color
+ mov ax,-1
+ mov bx,1
+ mov cx,2
+ mov dx,2
+ call .rect                      ; Helmstern (eigene Gruppe)
+ jmp .helmet_outline
+.spike:
+ mov al,COL_DGRAY
+ call set_color
+ mov ax,-1
+ mov bx,-2
+ mov cx,2
+ mov dx,2
+ call .rect                      ; Helmspitze (Gegner)
+.helmet_outline:
+ mov al,COL_BLACK
+ call set_line_color
+ mov ax,-6
+ mov bx,-1
+ mov cx,13
+ mov dx,6
+ call .ellipse                   ; Helmkontur
+ cmp byte [ST_TMP3],0
+ jne .rifle_down
+ ; Gewehr nach oben (eigene Gruppe)
+ mov al,COL_BROWN
+ call set_color
+ mov ax,6
+ mov bx,6
+ mov cx,3
+ mov dx,5
+ call .rect                      ; Schaft
+ mov al,COL_DGRAY
+ call set_color
+ mov ax,7
+ mov bx,-2
+ mov cx,2
+ mov dx,9
+ call .rect                      ; Lauf
+ mov al,COL_BLACK
+ call set_color
+ mov ax,7
+ mov bx,-3
+ mov cx,2
+ mov dx,1
+ call .rect                      ; Muendung
+ mov ax,8
+ mov bx,8
+ mov cx,2
+ mov dx,3
+ call .rect                      ; Magazin
+ jmp .done
+.rifle_down:
+ ; Gewehr nach unten (Gegner)
+ mov al,COL_BROWN
+ call set_color
+ mov ax,6
+ mov bx,4
+ mov cx,3
+ mov dx,5
+ call .rect                      ; Schaft
+ mov al,COL_DGRAY
+ call set_color
+ mov ax,7
+ mov bx,8
+ mov cx,2
+ mov dx,9
+ call .rect                      ; Lauf
+ mov al,COL_BLACK
+ call set_color
+ mov ax,7
+ mov bx,17
+ mov cx,2
+ mov dx,1
+ call .rect                      ; Muendung
+ mov ax,8
+ mov bx,6
+ mov cx,2
+ mov dx,3
+ call .rect                      ; Magazin
+.done:
  add sp,4
  pop bp
+ ret
+
+; Rechteck relativ zu Mitte/oben: AX=Versatz x, BX=Versatz y, CX/DX Groesse
+.rect:
+ add ax,[bp-2]
+ add bx,[bp-4]
+ call fill_lrect
+ ret
+.frame:
+ add ax,[bp-2]
+ add bx,[bp-4]
+ call frame_lrect
+ ret
+.ellipse:
+ add ax,[bp-2]
+ add bx,[bp-4]
+ call ellipse_lrect
  ret
 
 ; Fass: AX=Mitte x, BX=oben y, ST_TMP1=Trefferpunkte, ST_TMP2=Belohnung
 draw_barrel:
  push bp
  mov bp,sp
- push ax
- push bx
- mov al,COL_BROWN
- call set_color
- mov ax,[bp-2]
- sub ax,12
- mov bx,[bp-4]
- mov cx,24
- mov dx,17
- call fill_lrect
+ push ax                         ; [bp-2] Mitte x
+ push bx                         ; [bp-4] oben y
  mov al,COL_DGRAY
  call set_color
- mov ax,[bp-2]
- sub ax,7
- mov bx,[bp-4]
- mov cx,2
- mov dx,17
- call fill_lrect
- mov ax,[bp-2]
- add ax,5
- mov bx,[bp-4]
- mov cx,2
- mov dx,17
- call fill_lrect
- mov al,COL_BLACK
- call set_line_color
- mov ax,[bp-2]
- sub ax,12
- mov bx,[bp-4]
+ mov ax,-11
+ mov bx,17
+ mov cx,22
+ mov dx,2
+ call .rect                      ; Schatten
+ mov al,COL_BROWN
+ call set_color
+ mov ax,-12
+ mov bx,0
  mov cx,24
  mov dx,17
- call frame_lrect
+ call .rect                      ; Koerper
+ mov ax,-10
+ mov bx,-1
+ mov cx,20
+ mov dx,3
+ call .rect                      ; Deckel
+ mov al,COL_DGRAY
+ call set_color
+ mov ax,-8
+ mov bx,0
+ mov cx,1
+ mov dx,17
+ call .rect                      ; Daubenlinien
+ mov ax,-4
+ mov bx,0
+ mov cx,1
+ mov dx,17
+ call .rect
+ mov ax,3
+ mov bx,0
+ mov cx,1
+ mov dx,17
+ call .rect
+ mov ax,7
+ mov bx,0
+ mov cx,1
+ mov dx,17
+ call .rect
+ mov al,COL_WHITE
+ call set_color
+ mov ax,-10
+ mov bx,1
+ mov cx,1
+ mov dx,15
+ call .rect                      ; Glanzstreifen
+ mov al,COL_DGRAY
+ call set_color
+ mov ax,-12
+ mov bx,2
+ mov cx,24
+ mov dx,2
+ call .rect                      ; Metallring oben
+ mov ax,-12
+ mov bx,13
+ mov cx,24
+ mov dx,2
+ call .rect                      ; Metallring unten
+ mov al,COL_GRAY
+ call set_color
+ mov ax,-12
+ mov bx,2
+ mov cx,24
+ mov dx,1
+ call .rect                      ; Ringglanz
+ mov ax,-12
+ mov bx,13
+ mov cx,24
+ mov dx,1
+ call .rect
+ mov al,COL_BLACK
+ call set_line_color
+ mov ax,-12
+ mov bx,-2
+ mov cx,24
+ mov dx,5
+ call .ellipse                   ; Deckelrand
+ mov ax,-12
+ mov bx,0
+ mov cx,24
+ mov dx,17
+ call .frame                     ; Kontur
  ; Belohnungssymbol ueber dem Fass
  cmp byte [ST_TMP2],1
  je .weapon_icon
- ; zwei blaue Koepfe = Soldaten
+ ; zwei blaue Helme = Soldaten
  mov al,COL_LBLUE
  call set_color
- mov ax,[bp-2]
- sub ax,7
- mov bx,[bp-4]
- sub bx,7
- mov cx,6
+ mov ax,-8
+ mov bx,-8
+ mov cx,7
+ mov dx,4
+ call .rect
+ mov ax,-9
+ mov bx,-5
+ mov cx,9
+ mov dx,2
+ call .rect
+ mov ax,1
+ mov bx,-8
+ mov cx,7
+ mov dx,4
+ call .rect
+ mov ax,0
+ mov bx,-5
+ mov cx,9
+ mov dx,2
+ call .rect
+ mov al,COL_WHITE
+ call set_color
+ mov ax,-7
+ mov bx,-7
+ mov cx,3
+ mov dx,1
+ call .rect
+ mov ax,2
+ mov bx,-7
+ mov cx,3
+ mov dx,1
+ call .rect
+ mov al,COL_BLACK
+ call set_line_color
+ mov ax,-9
+ mov bx,-9
+ mov cx,9
  mov dx,6
- call fill_lrect
- mov ax,[bp-2]
- add ax,1
- mov bx,[bp-4]
- sub bx,7
- mov cx,6
+ call .ellipse
+ mov ax,0
+ mov bx,-9
+ mov cx,9
  mov dx,6
- call fill_lrect
+ call .ellipse
  jmp .number
 .weapon_icon:
- mov al,COL_LBLUE
+ mov al,COL_BROWN
  call set_color
- mov ax,[bp-2]
- sub ax,9
- mov bx,[bp-4]
- sub bx,6
- mov cx,16
+ mov ax,-11
+ mov bx,-5
+ mov cx,5
  mov dx,3
- call fill_lrect
- mov ax,[bp-2]
- add ax,2
- mov bx,[bp-4]
- sub bx,3
+ call .rect                      ; Schaft
+ mov al,COL_DGRAY
+ call set_color
+ mov ax,-8
+ mov bx,-6
+ mov cx,15
+ mov dx,2
+ call .rect                      ; Lauf
+ mov al,COL_BLACK
+ call set_color
+ mov ax,7
+ mov bx,-6
+ mov cx,2
+ mov dx,2
+ call .rect                      ; Muendung
+ mov ax,0
+ mov bx,-4
+ mov cx,2
+ mov dx,3
+ call .rect                      ; Magazin
+ mov al,COL_YELLOW
+ call set_color
+ mov ax,8
+ mov bx,-9
  mov cx,3
  mov dx,3
- call fill_lrect
+ call .rect                      ; Stern
+ mov al,COL_WHITE
+ call set_color
+ mov ax,9
+ mov bx,-8
+ mov cx,1
+ mov dx,1
+ call .rect
 .number:
+ xor al,al                       ; HUD-Schriftgroesse
+ call font_kind
+ mov al,COL_WHITE
+ call set_text_color
  mov ax,[bp-2]
- sub ax,3
- cmp byte [ST_TMP1],10
- jb .num_pos
- sub ax,3
-.num_pos:
  mov bx,[bp-4]
- add bx,5
- call text_pos
- mov byte [ST_TCOL],COL_WHITE
- xor ah,ah
- mov al,[ST_TMP1]
- call text_num
+ add bx,4
+ xor dh,dh
+ mov dl,[ST_TMP1]
+ call text_center_num_shadow
  add sp,4
  pop bp
+ ret
+
+.rect:
+ add ax,[bp-2]
+ add bx,[bp-4]
+ call fill_lrect
+ ret
+.frame:
+ add ax,[bp-2]
+ add bx,[bp-4]
+ call frame_lrect
+ ret
+.ellipse:
+ add ax,[bp-2]
+ add bx,[bp-4]
+ call ellipse_lrect
  ret
 
 ; Torhaelfte: AX=links, BX=oben, CX=Breite, ST_TMP1=Wert
@@ -1598,58 +3194,171 @@ draw_gate_half:
  push ax                         ; [bp-2] links
  push bx                         ; [bp-4] oben
  push cx                         ; [bp-6] Breite
- mov al,COL_LBLUE
  cmp byte [ST_TMP1],0
- jge .color
+ jge .positive
  mov al,COL_LRED
-.color:
+ jmp .fill
+.positive:
+ mov al,COL_LBLUE
+.fill:
  call set_color
- mov ax,[bp-2]
- mov bx,[bp-4]
+ mov ax,0
+ mov bx,0
  mov cx,[bp-6]
  mov dx,18
- call fill_lrect
+ call .rect                      ; Torflaeche
+ cmp byte [ST_TMP1],0
+ jge .shade_pos
+ mov al,COL_RED
+ jmp .shade
+.shade_pos:
+ mov al,COL_BLUE
+.shade:
+ call set_color
+ mov ax,0
+ mov bx,15
+ mov cx,[bp-6]
+ mov dx,3
+ call .rect                      ; Schattierung unten
+ mov ax,0
+ mov bx,0
+ mov cx,2
+ mov dx,18
+ call .rect                      ; Schattierung links
+ mov al,COL_WHITE
+ call set_color
+ mov ax,0
+ mov bx,0
+ mov cx,[bp-6]
+ mov dx,1
+ call .rect                      ; Glanz oben
+ ; Pfeile nach unten (links und rechts)
+ mov ax,16
+ mov bx,3
+ mov cx,10
+ mov dx,2
+ call .rect
+ mov ax,18
+ mov bx,5
+ mov cx,6
+ mov dx,2
+ call .rect
+ mov ax,20
+ mov bx,7
+ mov cx,2
+ mov dx,2
+ call .rect
+ mov ax,[bp-6]
+ sub ax,26
+ mov bx,3
+ mov cx,10
+ mov dx,2
+ call .rect
+ mov ax,[bp-6]
+ sub ax,24
+ mov bx,5
+ mov cx,6
+ mov dx,2
+ call .rect
+ mov ax,[bp-6]
+ sub ax,22
+ mov bx,7
+ mov cx,2
+ mov dx,2
+ call .rect
+ ; Rahmen doppelt
  mov al,COL_WHITE
  call set_line_color
- mov ax,[bp-2]
- mov bx,[bp-4]
+ mov ax,0
+ mov bx,0
  mov cx,[bp-6]
  mov dx,18
- call frame_lrect
- ; Pfosten
- mov al,COL_BLUE
+ call .frame
  cmp byte [ST_TMP1],0
- jge .post_color
+ jge .inner_pos
  mov al,COL_RED
-.post_color:
+ jmp .inner
+.inner_pos:
+ mov al,COL_BLUE
+.inner:
+ call set_line_color
+ mov ax,2
+ mov bx,2
+ mov cx,[bp-6]
+ sub cx,4
+ mov dx,14
+ call .frame
+ ; Pfosten mit Kappen
+ cmp byte [ST_TMP1],0
+ jge .post_pos
+ mov al,COL_RED
+ jmp .posts
+.post_pos:
+ mov al,COL_BLUE
+.posts:
  call set_color
- mov ax,[bp-2]
- mov bx,[bp-4]
- sub bx,3
+ mov ax,0
+ mov bx,-3
  mov cx,3
  mov dx,24
- call fill_lrect
- mov ax,[bp-2]
- add ax,[bp-6]
+ call .rect
+ mov ax,[bp-6]
  sub ax,3
- mov bx,[bp-4]
- sub bx,3
+ mov bx,-3
  mov cx,3
  mov dx,24
- call fill_lrect
- ; Wert mittig
+ call .rect
+ mov al,COL_WHITE
+ call set_color
+ mov ax,0
+ mov bx,-3
+ mov cx,1
+ mov dx,24
+ call .rect                      ; Pfostenglanz
+ mov ax,[bp-6]
+ sub ax,3
+ mov bx,-3
+ mov cx,1
+ mov dx,24
+ call .rect
+ mov al,COL_YELLOW
+ call set_color
+ mov ax,-1
+ mov bx,-4
+ mov cx,5
+ mov dx,2
+ call .rect                      ; Kappe links
+ mov ax,[bp-6]
+ sub ax,4
+ mov bx,-4
+ mov cx,5
+ mov dx,2
+ call .rect                      ; Kappe rechts
+ ; Wert mittig, Systemschrift mit Schatten
+ mov al,2                        ; Torzahl-Schriftgroesse
+ call font_kind
+ mov al,COL_WHITE
+ call set_text_color
  mov ax,[bp-6]
  shr ax,1
  add ax,[bp-2]
- sub ax,7
  mov bx,[bp-4]
- add bx,5
- call text_pos
- mov byte [ST_TCOL],COL_WHITE
- mov al,[ST_TMP1]
- call text_signed
+ add bx,3
+ mov dl,[ST_TMP1]
+ call text_center_signed_shadow
  add sp,6
  pop bp
+ ret
+
+.rect:
+ add ax,[bp-2]
+ add bx,[bp-4]
+ call fill_lrect
+ ret
+.frame:
+ add ax,[bp-2]
+ add bx,[bp-4]
+ call frame_lrect
  ret
 
 ; ------------------------------------------------------------------ Gesamtbild
@@ -1657,208 +3366,31 @@ draw_gate_half:
 ; auf Breite/Hoehe abgebildet. Kleines Fenster = kompakt, maximiert = groß.
 ; Echtes Vollbild ohne Rahmen gibt der SDK-Adapter nicht her; maximiertes
 ; Fenster ist der Vollbild-Modus (siehe README).
+; draw_all ist das Vollbild und laeuft nur bei Expose, Groessenaenderung
+; und Zustandswechsel - nicht pro Tick (siehe tick_play/Dirty Rects).
 draw_all:
- push bp
- mov bp,sp
  xor ax,ax
- push ax                     ; [bp-2] Zaehler
- xor ax,ax
- push ax                     ; [bp-4] y-Laufvariable
- mov di,[ST_GSTATE]
- KCALL 440                       ; GrGetWinBounds -> AX,BX,CX,DX
- sub cx,ax
- sub dx,bx
- cmp cx,200
- jb .fallback_w
- cmp cx,2048
- ja .fallback_w
- mov [ST_W],cx
- jmp .width_ok
-.fallback_w:
- mov word [ST_W],480
-.width_ok:
- cmp dx,240
- jb .fallback_h
- cmp dx,2048
- ja .fallback_h
- mov [ST_H],dx
- jmp .height_ok
-.fallback_h:
- mov word [ST_H],560
-.height_ok:
- mov ax,[ST_W]
- mov cx,300
- xor dx,dx
- div cx
- cmp ax,1
- jae .scale_lo
- mov ax,1
-.scale_lo:
- cmp ax,3
- jbe .scale_hi
- mov ax,3
-.scale_hi:
- mov [ST_TSCALE],al
- ; Wasser
- mov al,COL_BLUE
- call set_color
- xor ax,ax
- xor bx,bx
+ mov bx,28
  mov cx,256
- mov dx,256
- call fill_lrect
- ; Wasser-Glitzer links und rechts, scrollt mit
- mov al,COL_CYAN
- call set_color
- mov word [bp-2],0
-.glitter:
- mov ax,[bp-2]
- mov bx,37
- mul bx
- xor dx,dx
- mov bx,24
- div bx                          ; DX = 0..23
- push dx
- mov ax,[bp-2]
- mov bx,53
- mul bx
- xor bh,bh
- mov bl,[ST_SCROLL]
- shl bx,1
- add ax,bx
- xor dx,dx
- mov bx,256
- div bx                          ; DX = y
- mov bx,dx
- pop ax
- add ax,3
- push bx
- mov cx,7
- mov dx,2
- call fill_lrect
- pop bx
- mov ax,246
- push bx
- mov cx,7
- mov dx,2
- call fill_lrect
- pop bx
- inc word [bp-2]
- cmp word [bp-2],8
- jb .glitter
- ; Strasse
- mov al,COL_GRAY
- call set_color
- mov ax,ROAD_L
- xor bx,bx
- mov cx,ROAD_R-ROAD_L
- mov dx,256
- call fill_lrect
- ; Gehwege / Brueckenraender
- mov al,COL_DGRAY
- call set_color
- mov ax,ROAD_L-4
- xor bx,bx
- mov cx,4
- mov dx,256
- call fill_lrect
- mov ax,ROAD_R
- xor bx,bx
- mov cx,4
- mov dx,256
- call fill_lrect
- ; Gelaender rot mit Pfosten
- mov al,COL_RED
- call set_color
- mov ax,ROAD_L-7
- xor bx,bx
- mov cx,2
- mov dx,256
- call fill_lrect
- mov ax,ROAD_R+5
- xor bx,bx
- mov cx,2
- mov dx,256
- call fill_lrect
- mov al,COL_LRED
- call set_color
- xor ah,ah
- mov al,[ST_SCROLL]
- and al,31
- neg al
- cbw
- mov [bp-4],ax                   ; erste Pfosten-y (kann negativ sein)
-.post_loop:
- cmp word [bp-4],256
- jae .posts_done
- cmp word [bp-4],0
- jl .post_next
- mov ax,ROAD_L-9
- mov bx,[bp-4]
- mov cx,6
- mov dx,4
- call fill_lrect
- mov ax,ROAD_R+3
- mov bx,[bp-4]
- mov cx,6
- mov dx,4
- call fill_lrect
-.post_next:
- add word [bp-4],32
- jmp .post_loop
-.posts_done:
- ; Mittelstreifen, scrollt
- mov al,COL_WHITE
- call set_color
- xor ah,ah
- mov al,[ST_SCROLL]
- xor dx,dx
- mov bx,48
- div bx                          ; DX = Scrollphase 0..47
- mov ax,dx
- sub ax,48
- mov [bp-4],ax
-.dash_loop:
- cmp word [bp-4],256
- jae .dashes_done
- cmp word [bp-4],-24
- jl .dash_next
- mov ax,126
- mov bx,[bp-4]
- cmp bx,0
- jge .dash_y
- xor bx,bx
-.dash_y:
- mov cx,4
- mov dx,24
- call fill_lrect
-.dash_next:
- add word [bp-4],48
- jmp .dash_loop
-.dashes_done:
+ mov dx,228
+ call paint_bg                   ; Wasser, Bruecke, Markierungen
+ call draw_hud_bar
+ call draw_dynamic
+ cmp byte [ST_STATE],GS_PLAY
+ je .done
+ call draw_overlay
+.done:
+ and byte [ST_DIRTY],DIRTY_BEEP_HIT|DIRTY_BEEP_GOOD
+ ret
+
+; Alle bewegten Objekte an ihrer aktuellen Position zeichnen.
+draw_dynamic:
  call draw_gate
  call draw_barrels
  call draw_enemies
  call draw_bullets
  call draw_squad
  call draw_floaters
- call draw_hud
- cmp byte [ST_FLASH],0
- je .no_flash
- mov al,COL_LRED
- call set_line_color
- xor ax,ax
- xor bx,bx
- mov cx,255
- mov dx,255
- call frame_lrect
-.no_flash:
- cmp byte [ST_STATE],GS_PLAY
- je .done
- call draw_overlay
-.done:
- add sp,4
- pop bp
  ret
 
 draw_gate:
@@ -1917,6 +3449,7 @@ draw_enemies:
  je .next
  mov byte [ST_TMP1],COL_RED
  mov byte [ST_TMP2],COL_RED
+ mov byte [ST_TMP3],1
  xor ah,ah
  mov al,[si]
  xor bh,bh
@@ -1939,6 +3472,19 @@ draw_bullets:
  jae .done
  cmp byte [si],255
  je .next
+ mov al,COL_LRED
+ call set_color
+ xor ah,ah
+ mov al,[si]
+ dec ax
+ xor bh,bh
+ mov bl,[si+1]
+ add bx,3
+ mov cx,2
+ mov dx,4
+ push si
+ call fill_lrect                 ; Leuchtspur
+ pop si
  mov al,COL_YELLOW
  call set_color
  xor ah,ah
@@ -1947,9 +3493,22 @@ draw_bullets:
  xor bh,bh
  mov bl,[si+1]
  mov cx,2
- mov dx,6
+ mov dx,5
  push si
- call fill_lrect
+ call fill_lrect                 ; Geschoss
+ pop si
+ mov al,COL_WHITE
+ call set_color
+ xor ah,ah
+ mov al,[si]
+ dec ax
+ xor bh,bh
+ mov bl,[si+1]
+ dec bx
+ mov cx,2
+ mov dx,2
+ push si
+ call fill_lrect                 ; Spitze
  pop si
 .next:
  add si,2
@@ -1967,9 +3526,9 @@ draw_squad:
 .loop:
  mov ax,[bp-2]
  cmp al,[ST_SOLDIERS]
- jae .done
+ jae .effects
  cmp ax,12
- jae .done
+ jae .effects
  mov bx,ax
  shl bx,1
  mov al,[cs:formation+bx]
@@ -1987,13 +3546,51 @@ draw_squad:
  pop ax
  mov byte [ST_TMP1],COL_LBLUE
  mov byte [ST_TMP2],COL_BLUE
+ mov byte [ST_TMP3],0
  call draw_soldier
  inc word [bp-2]
  jmp .loop
-.done:
- ; Muendungsfeuer
- cmp byte [ST_MUZZLE],0
- je .count
+.effects:
+ ; Trefferblitz: roter Rahmen um die Gruppe
+ test byte [ST_FX],0xf0
+ jz .muzzle
+ mov al,COL_RED
+ call set_line_color
+ xor ah,ah
+ mov al,[ST_SQUAD_X]
+ sub ax,28
+ mov bx,196
+ mov cx,56
+ mov dx,54
+ call frame_lrect
+ mov al,COL_LRED
+ call set_line_color
+ xor ah,ah
+ mov al,[ST_SQUAD_X]
+ sub ax,27
+ mov bx,197
+ mov cx,54
+ mov dx,52
+ call frame_lrect
+.muzzle:
+ test byte [ST_FX],0x0f
+ jz .count
+ mov al,COL_LRED
+ call set_color
+ xor ah,ah
+ mov al,[ST_SQUAD_X]
+ sub ax,5
+ mov bx,SQUAD_Y-14
+ mov cx,3
+ mov dx,2
+ call fill_lrect                 ; Muendungsfeuer Seite links
+ xor ah,ah
+ mov al,[ST_SQUAD_X]
+ add ax,2
+ mov bx,SQUAD_Y-14
+ mov cx,3
+ mov dx,2
+ call fill_lrect                 ; Seite rechts
  mov al,COL_YELLOW
  call set_color
  xor ah,ah
@@ -2003,17 +3600,27 @@ draw_squad:
  mov cx,4
  mov dx,7
  call fill_lrect
-.count:
- ; Soldatenzahl ueber der Gruppe
+ mov al,COL_WHITE
+ call set_color
  xor ah,ah
  mov al,[ST_SQUAD_X]
- sub ax,4
- mov bx,SQUAD_Y-26
- call text_pos
- mov byte [ST_TCOL],COL_WHITE
+ dec ax
+ mov bx,SQUAD_Y-15
+ mov cx,2
+ mov dx,4
+ call fill_lrect                 ; Kern
+.count:
+ ; Soldatenzahl ueber der Gruppe, Systemschrift mit Schatten
+ mov al,3
+ call font_kind
+ mov al,COL_WHITE
+ call set_text_color
  xor ah,ah
- mov al,[ST_SOLDIERS]
- call text_num
+ mov al,[ST_SQUAD_X]
+ mov bx,SQUAD_Y-27
+ xor dh,dh
+ mov dl,[ST_SOLDIERS]
+ call text_center_num_shadow
  add sp,2
  pop bp
  ret
@@ -2026,22 +3633,25 @@ draw_floaters:
  jae .done
  cmp byte [si+3],0
  je .next
- xor ah,ah
- mov al,[si]
- sub ax,7
- xor bh,bh
- mov bl,[si+1]
- push si
- call text_pos
- pop si
- mov byte [ST_TCOL],COL_WHITE
+ mov al,3
+ call font_kind
+ mov al,COL_WHITE
  cmp byte [si+2],0
  jge .color
- mov byte [ST_TCOL],COL_LRED
+ mov al,COL_LRED
 .color:
- mov al,[si+2]
+ call set_text_color
+ xor ah,ah
+ mov al,[si]
+ xor bh,bh
+ mov bl,[si+1]
+ cmp bx,30
+ jae .y_ok
+ mov bx,30
+.y_ok:
+ mov dl,[si+2]
  push si
- call text_signed
+ call text_center_signed_shadow
  pop si
 .next:
  add si,4
@@ -2050,8 +3660,10 @@ draw_floaters:
  pop si
  ret
 
-draw_hud:
- ; Schwarzer Balken oben
+; ------------------------------------------------------------------------ HUD
+; Schwarzer Balken mit Goldlinie, Hinweiszeile und Fortschrittsbalken.
+; Die Wertfelder zeichnet hud_update (nur geaenderte Werte).
+draw_hud_bar:
  mov al,COL_BLACK
  call set_color
  xor ax,ax
@@ -2059,41 +3671,211 @@ draw_hud:
  mov cx,256
  mov dx,24
  call fill_lrect
- mov byte [ST_TCOL],COL_WHITE
+ mov al,COL_YELLOW
+ call set_color
+ xor ax,ax
+ mov bx,23
+ mov cx,256
+ mov dx,1
+ call fill_lrect                 ; Goldlinie
+ mov al,COL_DGRAY
+ call set_color
+ xor ax,ax
+ mov bx,24
+ mov cx,256
+ mov dx,3
+ call fill_lrect                 ; Fortschritts-Spur
+ mov al,3
+ call font_kind
+ mov al,COL_GRAY
+ call set_text_color
  mov ax,4
- mov bx,3
+ mov bx,13
+ call text_pos
+ mov si,str_hint
+ call text_str
+ or byte [ST_DIRTY],DIRTY_HUD
+ call hud_update
+ ret
+
+; HUD-Felder nur bei geaendertem Wert neu zeichnen (Feld loeschen +
+; Berkeley-Text). DIRTY_HUD erzwingt alle Felder (Vollbild/Start).
+hud_update:
+ push bp
+ mov bp,sp
+ xor ax,ax
+ push ax                         ; [bp-2] erzwingen?
+ push ax                         ; [bp-4] Fortschritt neu
+ test byte [ST_DIRTY],DIRTY_HUD
+ jz .font
+ mov word [bp-2],1
+.font:
+ xor al,al
+ call font_kind
+ ; Level
+ cmp word [bp-2],0
+ jne .level
+ mov al,[ST_HUD_LEVEL]
+ cmp al,[ST_LEVEL]
+ je .score
+.level:
+ call .erase_field_level
+ mov al,COL_WHITE
+ call set_text_color
+ mov ax,4
+ mov bx,2
  call text_pos
  mov si,str_level
  call text_str
  xor ah,ah
  mov al,[ST_LEVEL]
  call text_num
+ mov al,[ST_LEVEL]
+ mov [ST_HUD_LEVEL],al
+.score:
+ cmp word [bp-2],0
+ jne .score_draw
+ mov ax,[ST_HUD_SCORE]
+ cmp ax,[ST_SCORE]
+ je .soldiers
+.score_draw:
+ mov al,COL_BLACK
+ call set_color
+ mov ax,56
+ mov bx,1
+ mov cx,86
+ mov dx,11
+ call fill_lrect
+ mov al,COL_WHITE
+ call set_text_color
  mov ax,58
- mov bx,3
+ mov bx,2
  call text_pos
  mov si,str_punkte
  call text_str
  mov ax,[ST_SCORE]
  call text_num
- mov ax,140
- mov bx,3
+ mov ax,[ST_SCORE]
+ mov [ST_HUD_SCORE],ax
+.soldiers:
+ cmp word [bp-2],0
+ jne .soldiers_draw
+ mov al,[ST_HUD_WS]
+ and al,31
+ cmp al,[ST_SOLDIERS]
+ je .weapon
+.soldiers_draw:
+ mov al,COL_BLACK
+ call set_color
+ mov ax,142
+ mov bx,1
+ mov cx,112
+ mov dx,11
+ call fill_lrect
+ mov al,COL_WHITE
+ call set_text_color
+ mov ax,144
+ mov bx,2
  call text_pos
  mov si,str_soldaten
  call text_str
  xor ah,ah
  mov al,[ST_SOLDIERS]
  call text_num
- ; Waffenname rechts, kleinere Zeile darunter im Balken
+.weapon:
+ cmp word [bp-2],0
+ jne .weapon_draw
+ mov al,[ST_HUD_WS]
+ shr al,1
+ shr al,1
+ shr al,1
+ shr al,1
+ shr al,1
+ and al,3
+ cmp al,[ST_WEAPON]
+ je .progress
+.weapon_draw:
+ mov al,COL_BLACK
+ call set_color
+ mov ax,194
+ mov bx,11
+ mov cx,62
+ mov dx,12
+ call fill_lrect
+ mov al,COL_YELLOW
+ call set_text_color
  mov ax,196
- mov bx,13
+ mov bx,12
  call text_pos
- mov byte [ST_TCOL],COL_YELLOW
  xor bh,bh
  mov bl,[ST_WEAPON]
  shl bx,1
  mov si,[cs:weapon_names+bx]
  call text_str
- ; Fortschrittsbalken
+.progress:
+ mov al,[ST_WEAPON]
+ shl al,1
+ shl al,1
+ shl al,1
+ shl al,1
+ shl al,1
+ or al,[ST_SOLDIERS]
+ mov [ST_HUD_WS],al
+ call level_target               ; AX = Ziel
+ mov bx,ax
+ mov ax,[ST_DIST]
+ mov cx,256
+ mul cx                          ; DX:AX = Strecke*256
+ div bx                          ; AX = Fortschritt 0..256
+ cmp ax,255
+ jbe .prog_ok
+ mov ax,255
+.prog_ok:
+ mov [bp-4],ax
+ cmp word [bp-2],0
+ jne .prog_full
+ xor ah,ah
+ mov al,[ST_HUD_PROG]
+ cmp ax,[bp-4]
+ je .done
+ jb .prog_grow
+ ; Fortschritt kleiner (neues Level): Rest als Spur loeschen
+ mov al,COL_DGRAY
+ call set_color
+ mov ax,[bp-4]
+ xor bh,bh
+ mov bl,[ST_HUD_PROG]
+ mov cx,bx
+ sub cx,ax
+ mov bx,24
+ mov dx,3
+ call fill_lrect
+ jmp .prog_cache
+.prog_grow:
+ mov al,COL_LGREEN
+ call set_color
+ xor ah,ah
+ mov al,[ST_HUD_PROG]
+ mov cx,[bp-4]
+ sub cx,ax
+ mov bx,24
+ mov dx,3
+ push cx
+ push ax
+ call fill_lrect
+ pop ax
+ pop cx
+ mov bx,26
+ mov dx,1
+ push ax
+ push cx
+ mov al,COL_GREEN
+ call set_color
+ pop cx
+ pop ax
+ call fill_lrect
+ jmp .prog_cache
+.prog_full:
  mov al,COL_DGRAY
  call set_color
  xor ax,ax
@@ -2101,129 +3883,193 @@ draw_hud:
  mov cx,256
  mov dx,3
  call fill_lrect
- call level_target               ; AX = Ziel
- mov bx,ax
- mov ax,[ST_DIST]
- mov cx,256
- mul cx                          ; DX:AX = Strecke*256
- div bx                          ; AX = Fortschritt 0..256
- cmp ax,256
- jbe .progress
- mov ax,256
-.progress:
- mov cx,ax
+ cmp word [bp-4],0
+ je .prog_cache
  mov al,COL_LGREEN
  call set_color
  xor ax,ax
  mov bx,24
+ mov cx,[bp-4]
  mov dx,3
+ call fill_lrect
+ mov al,COL_GREEN
+ call set_color
+ xor ax,ax
+ mov bx,26
+ mov cx,[bp-4]
+ mov dx,1
+ call fill_lrect
+.prog_cache:
+ mov ax,[bp-4]
+ mov [ST_HUD_PROG],al
+.done:
+ and byte [ST_DIRTY],~DIRTY_HUD & 0xff
+ add sp,4
+ pop bp
+ ret
+
+.erase_field_level:
+ mov al,COL_BLACK
+ call set_color
+ mov ax,2
+ mov bx,1
+ mov cx,58
+ mov dx,11
  call fill_lrect
  ret
 
+; --------------------------------------------------------------- Overlay-Boxen
+; Start-/Pause-/Sieg-/Game-Over-Texte in Berkeley, zentriert in einer
+; Box mit Doppelrahmen und zwei Soldaten als Dekor.
 draw_overlay:
- push bp
- mov bp,sp
- xor ax,ax
- push ax                     ; [bp-2] gespeicherte Skalierung
- mov al,[ST_TSCALE]
- mov [bp-2],al
  mov al,COL_BLACK
  call set_color
- mov ax,38
- mov bx,82
- mov cx,180
- mov dx,92
+ mov ax,34
+ mov bx,78
+ mov cx,188
+ mov dx,100
  call fill_lrect
  mov al,COL_WHITE
  call set_line_color
- mov ax,38
- mov bx,82
- mov cx,180
- mov dx,92
+ mov ax,34
+ mov bx,78
+ mov cx,188
+ mov dx,100
  call frame_lrect
- mov byte [ST_TCOL],COL_WHITE
+ mov al,COL_YELLOW
+ call set_line_color
+ mov ax,36
+ mov bx,80
+ mov cx,184
+ mov dx,96
+ call frame_lrect
+ mov byte [ST_TMP1],COL_LBLUE
+ mov byte [ST_TMP2],COL_BLUE
+ mov byte [ST_TMP3],0
+ mov ax,52
+ mov bx,148
+ call draw_soldier
+ mov byte [ST_TMP1],COL_RED
+ mov byte [ST_TMP2],COL_RED
+ mov byte [ST_TMP3],1
+ mov ax,204
+ mov bx,148
+ call draw_soldier
  cmp byte [ST_STATE],GS_TITLE
  je .title
  cmp byte [ST_STATE],GS_PAUSE
  je .pause
  cmp byte [ST_STATE],GS_WIN
  je .win
- ; Game Over
- mov ax,86
- mov bx,96
- call text_pos
+ ; Spiel vorbei
+ mov al,1
+ call font_kind
+ mov al,COL_LRED
+ call set_text_color
+ mov ax,128
+ mov bx,88
  mov si,str_gameover
- call text_str
- mov ax,82
- mov bx,116
- call text_pos
- mov si,str_punkte
- call text_str
- mov ax,[ST_SCORE]
- call text_num
- mov ax,64
- mov bx,140
- call text_pos
+ call text_center_str
+ mov bx,118
+ call draw_score_line
+ mov al,COL_YELLOW
+ call set_text_color
+ mov ax,128
+ mov bx,142
  mov si,str_neustart
- call text_str
- jmp .done
+ call text_center_str
+ ret
 .title:
- mov ax,70
- mov bx,94
- call text_pos
+ mov al,1
+ call font_kind
+ mov al,COL_WHITE
+ call set_text_color
+ mov ax,128
+ mov bx,88
  mov si,str_title
- call text_str
- mov ax,66
- mov bx,116
- call text_pos
+ call text_center_str
+ xor al,al
+ call font_kind
+ mov ax,128
+ mov bx,118
  mov si,str_help1
- call text_str
- mov ax,66
- mov bx,132
- call text_pos
+ call text_center_str
+ mov ax,128
+ mov bx,134
  mov si,str_help2
- call text_str
- mov ax,70
- mov bx,152
- call text_pos
+ call text_center_str
+ mov al,COL_YELLOW
+ call set_text_color
+ mov ax,128
+ mov bx,154
  mov si,str_start
- call text_str
- jmp .done
+ call text_center_str
+ ret
 .pause:
- mov ax,104
- mov bx,104
- call text_pos
+ mov al,1
+ call font_kind
+ mov al,COL_WHITE
+ call set_text_color
+ mov ax,128
+ mov bx,92
  mov si,str_pause
- call text_str
- mov ax,88
- mov bx,132
- call text_pos
+ call text_center_str
+ xor al,al
+ call font_kind
+ mov ax,128
+ mov bx,126
  mov si,str_weiter_p
- call text_str
- jmp .done
+ call text_center_str
+ mov ax,128
+ mov bx,144
+ mov si,str_neustart_r
+ call text_center_str
+ ret
 .win:
- mov ax,58
- mov bx,96
- call text_pos
+ mov al,1
+ call font_kind
+ mov al,COL_LGREEN
+ call set_text_color
+ mov ax,128
+ mov bx,88
  mov si,str_win
- call text_str
- mov ax,82
- mov bx,116
+ call text_center_str
+ mov bx,118
+ call draw_score_line
+ mov al,COL_YELLOW
+ call set_text_color
+ mov ax,128
+ mov bx,142
+ mov si,str_weiter
+ call text_center_str
+ ret
+
+; "Punkte: N" zentriert, BX=oben y (logisch)
+draw_score_line:
+ push bx
+ xor al,al
+ call font_kind
+ mov al,COL_WHITE
+ call set_text_color
+ mov si,str_punkte_col
+ call est_width_cs
+ push ax
+ mov ax,[ST_SCORE]
+ call num_width
+ pop cx
+ add ax,cx
+ mov cx,ax
+ mov ax,128
+ pop bx
+ push cx
  call text_pos
- mov si,str_punkte
+ pop cx
+ shr cx,1
+ sub [ST_TX],cx
+ mov si,str_punkte_col
  call text_str
  mov ax,[ST_SCORE]
  call text_num
- mov ax,58
- mov bx,140
- call text_pos
- mov si,str_weiter
- call text_str
-.done:
- mov ax,[bp-2]
- mov [ST_TSCALE],al
- add sp,2
- pop bp
  ret
 
 ; ----------------------------------------------------------------------- Daten
@@ -2235,78 +4081,36 @@ shooter_offsets: db -15,-9,-3,3,9,15
 formation:
  db 0,-6, -10,0, 10,0, -5,6, 5,6, -15,8
  db 15,8, 0,12, -10,14, 10,14, -20,2, 20,2
+; Schriftarten: Teiler der Fensterbreite, Min-, Max-Punktgroesse
+; 0=HUD, 1=Titel, 2=Torzahl, 3=klein (Schadenszahlen, Hinweis)
+font_params:   db 34,8,24, 17,13,36, 24,11,28, 32,9,22
+; Hintergrund-Baender: x, Breite, Farbe; 255 = Ende
+bg_bands:      db 0,28,COL_BLUE, 28,4,COL_DGRAY, 32,192,COL_GRAY
+               db 224,4,COL_DGRAY, 228,28,COL_BLUE, 255
 weapon_names:
  dw str_w_pistole, str_w_gewehr, str_w_mg, str_w_minigun
-str_w_pistole: db "PISTOLE",0
-str_w_gewehr:  db "GEWEHR",0
+str_w_pistole: db "Pistole",0
+str_w_gewehr:  db "Gewehr",0
 str_w_mg:      db "MG",0
-str_w_minigun: db "MINIGUN",0
-str_level:     db "LEVEL ",0
-str_punkte:    db "PUNKTE ",0
-str_soldaten:  db "SOLDATEN ",0
+str_w_minigun: db "Minigun",0
+str_level:     db "Level ",0
+str_punkte:    db "Punkte ",0
+str_punkte_col: db "Punkte: ",0
+str_soldaten:  db "Soldaten ",0
+str_hint:      db "A/D / Maus - P Pause",0
+str_plus:      db "+",0
+str_minus:     db "-",0
 str_x2:        db "X2",0
-str_title:     db "SQUAD BRUECKE",0
-str_help1:     db "A/D ODER MAUS",0
-str_help2:     db "TORE + FAESSER",0
-str_start:     db "LEERTASTE START",0
-str_pause:     db "PAUSE",0
-str_weiter_p:  db "P WEITER",0
-str_win:       db "LEVEL GESCHAFFT!",0
-str_weiter:    db "LEERTASTE WEITER",0
-str_gameover:  db "GAME OVER",0
-str_neustart:  db "LEERTASTE NEUSTART",0
-
-; Eigene 5x7-Zeichen (erzeugt mit tools/gen_font.py, hier eingebettet,
-; damit der Build keine zusaetzlichen Include-Pfade braucht)
-; Erzeugt von tools/gen_font.py - eigene 5x7-Zeichen, nicht von Hand aendern.
-; Reihenfolge: A-Z 0-9 Leerzeichen : . - / + ! ( ) < > =
-glyphs:
- db 14,17,17,31,17,17,17 ; A
- db 30,17,17,30,17,17,30 ; B
- db 14,17,16,16,16,17,14 ; C
- db 28,18,17,17,17,18,28 ; D
- db 31,16,16,30,16,16,31 ; E
- db 31,16,16,30,16,16,16 ; F
- db 14,17,16,23,17,17,15 ; G
- db 17,17,17,31,17,17,17 ; H
- db 14,4,4,4,4,4,14 ; I
- db 7,2,2,2,2,18,12 ; J
- db 17,18,20,24,20,18,17 ; K
- db 16,16,16,16,16,16,31 ; L
- db 17,27,21,21,17,17,17 ; M
- db 17,25,21,19,17,17,17 ; N
- db 14,17,17,17,17,17,14 ; O
- db 30,17,17,30,16,16,16 ; P
- db 14,17,17,17,21,18,13 ; Q
- db 30,17,17,30,20,18,17 ; R
- db 15,16,16,14,1,1,30 ; S
- db 31,4,4,4,4,4,4 ; T
- db 17,17,17,17,17,17,14 ; U
- db 17,17,17,17,17,10,4 ; V
- db 17,17,17,21,21,21,10 ; W
- db 17,10,4,4,4,10,17 ; X
- db 17,10,4,4,4,4,4 ; Y
- db 31,1,2,4,8,16,31 ; Z
- db 14,17,19,21,25,17,14 ; 0
- db 4,12,4,4,4,4,14 ; 1
- db 14,17,1,6,8,16,31 ; 2
- db 31,2,4,2,1,17,14 ; 3
- db 2,6,10,18,31,2,2 ; 4
- db 31,16,30,1,1,17,14 ; 5
- db 6,8,16,30,17,17,14 ; 6
- db 31,1,2,4,8,8,8 ; 7
- db 14,17,17,14,17,17,14 ; 8
- db 14,17,17,15,1,2,12 ; 9
- db 0,0,0,0,0,0,0 ; space
- db 0,4,4,0,4,4,0 ; :
- db 0,0,0,0,0,6,6 ; .
- db 0,0,0,14,0,0,0 ; -
- db 1,2,2,4,8,8,16 ; /
- db 0,4,4,14,4,4,0 ; +
- db 4,4,4,4,4,0,4 ; !
- db 2,4,8,8,8,4,2 ; (
- db 8,4,2,2,2,4,8 ; )
- db 2,4,8,16,8,4,2 ; <
- db 8,4,2,1,2,4,8 ; >
- db 0,0,31,0,31,0,0 ; =
+; Umlaute als GEOS-Zeichensatz-Bytes: ue=9Fh, ae=8Ah, oe=9Ah
+str_title:     db "Squad Br",0x9f,"cke",0
+str_help1:     db "A/D oder Maus steuern",0
+str_help2:     db "Tore und F",0x8a,"sser nutzen",0
+str_start:     db "Leertaste: Start",0
+str_pause:     db "Pause",0
+str_weiter_p:  db "Leertaste: weiter",0
+str_neustart_r: db "R: Neustart",0
+str_win:       db "Level geschafft!",0
+str_weiter:    db "Leertaste: n",0x8a,"chstes Level",0
+str_gameover:  db "Spiel vorbei",0
+str_neustart:  db "Leertaste: Neustart",0
 G1_FINISH

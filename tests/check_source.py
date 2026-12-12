@@ -79,12 +79,44 @@ if offsets:
         errors.append("Figuren-Arrays laufen über DGROUP-Ende 100h")
 
 # Nur dokumentierte Kernel-Ordinale?
-documented = {149, 169, 184, 211, 212, 316, 324, 336, 346, 355,
-              440, 446, 447, 489}
+documented = {149, 169, 184, 211, 212, 316, 324, 330, 336, 346, 355,
+              359, 366, 440, 446, 447, 489}
 used = {int(n) for n in re.findall(r"KCALL\s+(\d+)", src)}
 undocumented = used - documented
 if undocumented:
     errors.append(f"Nicht dokumentierte KCALL-Ordinale: {sorted(undocumented)}")
+
+# Systemschrift statt eigener Pixel-Schrift: Berkeley 0202h ueber
+# GrSetFont (366), GrSetTextColor (359), GrDrawText (330), keine Glyphen.
+for needle, what in [("0x0202", "Berkeley Font-ID 0202h"),
+                     ("KCALL 366", "GrSetFont"),
+                     ("KCALL 359", "GrSetTextColor"),
+                     ("KCALL 330", "GrDrawText")]:
+    if needle not in src:
+        errors.append(f"Systemschrift: {what} ({needle}) fehlt")
+if "glyphs:" in src or "text_char" in src:
+    errors.append("Eigene Pixel-Schrift (glyphs/text_char) noch vorhanden")
+
+# Flacker-Fix: Der Tick darf kein Vollbild zeichnen. draw_all nur aus
+# view_exposed/redraw_window/tick_play-Vollbildpfad; tick_play muss die
+# Dirty-Rect-Reihenfolge Loeschen -> Update -> Markierungen -> Zeichnen
+# einhalten und game_tick im Ruhezustand nichts zeichnen.
+def body(label):
+    m = re.search(rf"^{label}:\n(.*?)(?=^[A-Za-z_]\w*:)", src, re.M | re.S)
+    return m.group(1) if m else ""
+
+tick = body("tick_play")
+order = [tick.find(x) for x in
+         ("call scroll_markings", "call erase_dynamic", "call update_game",
+          "call draw_dynamic", "call hud_update")]
+if -1 in order or order != sorted(order):
+    errors.append("tick_play: Dirty-Rect-Reihenfolge falsch")
+game_tick = body("game_tick")
+if "call draw_all" in game_tick:
+    errors.append("game_tick zeichnet Vollbild (Flackern)")
+for label in ("erase_dynamic", "paint_bg", "scroll_markings", "hud_update"):
+    if label not in defined:
+        errors.append(f"Dirty-Rect-Routine {label} fehlt")
 
 if errors:
     print("\n".join(errors))

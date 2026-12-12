@@ -1,1 +1,29 @@
-{"backend":"ensemble12","cpu":"8086","kind":"application","long_name":"Squad Bruecke","name":"g1squad","native_runtime_tested":false,"schema":1,"sources":[{"language":"nasm","path":"squad.nasm"}],"token":"G1SQ","view":{"width":400,"height":480}}
+{
+  "backend": "ensemble12",
+  "cpu": "8086",
+  "kind": "application",
+  "long_name": "Squad Bruecke",
+  "name": "g1squad",
+  "native_runtime_tested": false,
+  "schema": 1,
+  "sources": [
+    {
+      "language": "nasm",
+      "path": "squad.nasm"
+    }
+  ],
+  "token": "G1SQ",
+  "view": {
+    "width": 400,
+    "height": 480,
+    "max_width": 2048,
+    "max_height": 1536
+  },
+  "icon": {
+    "art": "icon.txt"
+  },
+  "window_hint": [
+    7,
+    2
+  ]
+}

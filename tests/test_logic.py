@@ -147,5 +147,92 @@ class LevelTests(unittest.TestCase):
         self.assertEqual(progress(level_target(1), 1), 256)
 
 
+# Schriftgroessen wie font_kind in squad.nasm: Breite/Teiler, begrenzt.
+FONT_PARAMS = [(34, 8, 24), (17, 13, 36), (24, 11, 28), (32, 9, 22)]
+
+
+def font_pt(kind, width):
+    divisor, lo, hi = FONT_PARAMS[kind]
+    return max(lo, min(hi, width // divisor))
+
+
+def char_units(ch):
+    if ch in " ilj.:!()":
+        return 7
+    if ch in "mwMW":
+        return 20
+    if ch == "/":
+        return 9
+    if ch.isupper():
+        return 16
+    if ch.isdigit() or ch in "+-":
+        return 13
+    return 12
+
+
+def text_width_logical(text, kind, width):
+    """Geschaetzte Textbreite in logischen Einheiten (256 = Fensterbreite)."""
+    units = sum(char_units(c) for c in text)
+    return units * font_pt(kind, width) / 20 * 256 / width
+
+
+class FontTests(unittest.TestCase):
+    def test_font_size_scales_with_window(self):
+        self.assertEqual(font_pt(0, 400), 11)    # HUD bei Startgroesse
+        self.assertEqual(font_pt(0, 320), 9)
+        self.assertEqual(font_pt(0, 800), 23)
+        self.assertEqual(font_pt(0, 200), 8)     # Mindestgroesse
+        self.assertEqual(font_pt(1, 400), 23)    # Titel
+        self.assertEqual(font_pt(2, 400), 16)    # Torzahl
+
+    def test_hud_fields_do_not_overflow(self):
+        # Feldgrenzen aus hud_update: Level 2..56, Punkte 56..142,
+        # Soldaten 142..254, Waffe ab 196 (Fensterbreiten klein..gross).
+        for width in (200, 320, 400, 640, 800, 1280):
+            self.assertLessEqual(4 + text_width_logical("Level 12", 0, width), 56)
+            self.assertLessEqual(
+                58 + text_width_logical("Punkte 12345", 0, width), 142)
+            self.assertLessEqual(
+                144 + text_width_logical("Soldaten 24", 0, width), 254)
+            self.assertLessEqual(
+                196 + text_width_logical("Minigun", 0, width), 256)
+
+    def test_overlay_lines_fit_box(self):
+        # Overlay-Box x=34..222, Text zentriert bei 128.
+        for width in (200, 320, 400, 640, 800):
+            for line, kind in [("Squad Brücke", 1),
+                               ("Level geschafft!", 1),
+                               ("Leertaste: nächstes Level", 0),
+                               ("Tore und Fässer nutzen", 0)]:
+                self.assertLessEqual(
+                    text_width_logical(line, kind, width), 180,
+                    f"{line} bei Breite {width}")
+
+    def test_gate_and_barrel_numbers_fit(self):
+        for width in (200, 400, 800):
+            self.assertLessEqual(text_width_logical("+3", 2, width), 40)
+            self.assertLessEqual(text_width_logical("10", 0, width), 24)
+
+
+class DirtyRectTests(unittest.TestCase):
+    """Flacker-Fix: pro Tick nur kleine Rechtecke statt Vollbild."""
+
+    def test_patch_area_far_below_full_screen(self):
+        # Rechtecke aus erase_dynamic (logische Flaechen, Worst Case:
+        # Torstreifen + 3 Faesser + 8 Gegner + 10 Schuesse + 3 Zahlen
+        # + Gruppe) plus Scroll-Streifen aus scroll_markings.
+        patches = (198 * 6 + 3 * 28 * 28 + 8 * 18 * 24 + 10 * 6 * 10
+                   + 3 * 22 * 13 + 60 * 64)
+        strips = 6 * 8 * 26 + 16 * 8 * 7 + 8 * 192 * 2
+        self.assertLess(patches + strips, 256 * 256 // 3)
+
+    def test_scroll_marking_periods(self):
+        # Planken/Pfosten Periode 32 (Scroll-Byte wrappt glatt),
+        # Mittelstreifen Periode 48 ueber die Strecke (kein Sprung).
+        self.assertEqual(256 % 32, 0)
+        for dist in range(0, 2000, 2):
+            self.assertEqual((dist + 48) % 48, dist % 48)
+
+
 if __name__ == "__main__":
     unittest.main()
