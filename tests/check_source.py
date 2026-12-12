@@ -56,7 +56,7 @@ for nr, line in enumerate(lines, 1):
         errors.append(f"Zeile {nr}: Instruktion/Register nicht auf 8086 verfügbar")
 
 # DGROUP: Prozessklasse 40h + 18 Byte + 6 Byte je Methode; bei 8 Methoden
-# endet die Tabelle bei 82h, Zustand ab 88h bis 0FFh.
+# endet die Tabelle bei 82h, Zustand ab 87h bis 0FFh.
 offsets = {}
 for name, value in re.findall(r"%define\s+(ST_\w+|ENEMIES|BULLETS|BARRELS|GATE|FLOATERS)\s+0x([0-9a-fA-F]+)", src):
     offsets[name] = int(value, 16)
@@ -86,6 +86,10 @@ undocumented = used - documented
 if undocumented:
     errors.append(f"Nicht dokumentierte KCALL-Ordinale: {sorted(undocumented)}")
 
+def body(label):
+    m = re.search(rf"^{label}:\n(.*?)(?=^[A-Za-z_]\w*:)", src, re.M | re.S)
+    return m.group(1) if m else ""
+
 # Systemschrift statt eigener Pixel-Schrift: Berkeley 0202h ueber
 # GrSetFont (366), GrSetTextColor (359), GrDrawText (330), keine Glyphen.
 for needle, what in [("0x0202", "Berkeley Font-ID 0202h"),
@@ -97,14 +101,23 @@ for needle, what in [("0x0202", "Berkeley Font-ID 0202h"),
 if "glyphs:" in src or "text_char" in src:
     errors.append("Eigene Pixel-Schrift (glyphs/text_char) noch vorhanden")
 
+# Regression HUD-Ueberlagerung beim Maximieren: Die Punktgroesse muss
+# als ganzes Byte in ST_FSIZE stehen. Frueher war sie als (pt-8) in
+# 4 Bit gepackt und lief ab 24 pt ueber; get_pt lieferte dann 8 pt,
+# die Breiten-Schaetzung rueckte den Cursor zu wenig vor und die
+# HUD-Werte standen im Beschriftungstext (Johannes' Screenshot).
+if "ST_FSIZE" not in offsets:
+    errors.append("ST_FSIZE (eigenes Byte fuer Punktgroesse) fehlt")
+if "mov [ST_FSIZE],al" not in src or "mov al,[ST_FSIZE]" not in src:
+    errors.append("Punktgroesse wird nicht als ganzes Byte gespeichert/gelesen")
+set_font = body("set_font_pt") if "set_font_pt" in defined else ""
+if "sub bl,8" in set_font or "shl bl,1" in set_font:
+    errors.append("Punktgroesse wird wieder in 4 Bit gepackt (Ueberlauf ab 24 pt)")
+
 # Flacker-Fix: Der Tick darf kein Vollbild zeichnen. draw_all nur aus
 # view_exposed/redraw_window/tick_play-Vollbildpfad; tick_play muss die
 # Dirty-Rect-Reihenfolge Loeschen -> Update -> Markierungen -> Zeichnen
 # einhalten und game_tick im Ruhezustand nichts zeichnen.
-def body(label):
-    m = re.search(rf"^{label}:\n(.*?)(?=^[A-Za-z_]\w*:)", src, re.M | re.S)
-    return m.group(1) if m else ""
-
 tick = body("tick_play")
 order = [tick.find(x) for x in
          ("call scroll_markings", "call erase_dynamic", "call update_game",

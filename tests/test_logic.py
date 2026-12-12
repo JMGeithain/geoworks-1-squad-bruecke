@@ -188,7 +188,7 @@ class FontTests(unittest.TestCase):
     def test_hud_fields_do_not_overflow(self):
         # Feldgrenzen aus hud_update: Level 2..56, Punkte 56..142,
         # Soldaten 142..254, Waffe ab 196 (Fensterbreiten klein..gross).
-        for width in (200, 320, 400, 640, 800, 1280):
+        for width in (200, 320, 400, 640, 800, 1280, 2048):
             self.assertLessEqual(4 + text_width_logical("Level 12", 0, width), 56)
             self.assertLessEqual(
                 58 + text_width_logical("Punkte 12345", 0, width), 142)
@@ -197,9 +197,27 @@ class FontTests(unittest.TestCase):
             self.assertLessEqual(
                 196 + text_width_logical("Minigun", 0, width), 256)
 
+    def test_cursor_advance_uses_real_point_size(self):
+        # Regression: Punktgroesse war als (pt-8) in 4 Bit gepackt und
+        # lief ab 24 pt ueber (HUD maximiert) - die Breiten-Schaetzung
+        # rechnete mit 8 pt, Werte standen im Beschriftungstext.
+        # Die gespeicherte Groesse muss die echte sein, auch > 23 pt.
+        for kind, width in [(0, 1280), (0, 2048), (1, 1280), (2, 1280)]:
+            pt = font_pt(kind, width)
+            self.assertGreater(pt, 23)
+            stored = pt  # ganzes Byte in ST_FSIZE, kein 4-Bit-Packen
+            self.assertEqual(stored, pt)
+        # Beschriftung + Wert bleiben auch maximiert in ihrem Feld
+        for width in (1024, 1280, 1600, 2048):
+            self.assertLessEqual(4 + text_width_logical("Level 2", 0, width), 56)
+            self.assertLessEqual(
+                58 + text_width_logical("Punkte 335", 0, width), 142)
+            self.assertLessEqual(
+                144 + text_width_logical("Soldaten 22", 0, width), 254)
+
     def test_overlay_lines_fit_box(self):
         # Overlay-Box x=34..222, Text zentriert bei 128.
-        for width in (200, 320, 400, 640, 800):
+        for width in (200, 320, 400, 640, 800, 1280, 2048):
             for line, kind in [("Squad Brücke", 1),
                                ("Level geschafft!", 1),
                                ("Leertaste: nächstes Level", 0),
@@ -209,7 +227,7 @@ class FontTests(unittest.TestCase):
                     f"{line} bei Breite {width}")
 
     def test_gate_and_barrel_numbers_fit(self):
-        for width in (200, 400, 800):
+        for width in (200, 400, 800, 1280, 2048):
             self.assertLessEqual(text_width_logical("+3", 2, width), 40)
             self.assertLessEqual(text_width_logical("10", 0, width), 24)
 

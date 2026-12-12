@@ -1,5 +1,5 @@
 diff --git a/tools/lib/PCGEOS/Ensemble12/Build.pm b/tools/lib/PCGEOS/Ensemble12/Build.pm
-index 697b18a..9628294 100644
+index 697b18a..555eab1 100644
 --- a/tools/lib/PCGEOS/Ensemble12/Build.pm
 +++ b/tools/lib/PCGEOS/Ensemble12/Build.pm
 @@ -13,7 +13,8 @@ use IO::Select;
@@ -12,12 +12,25 @@ index 697b18a..9628294 100644
  our @EXPORT_OK=qw(build_project metadata _metadata dgroup _dgroup validate_calls _validate_calls PROCESS_CLASS INITIALIZED_SIZE STACK_SIZE);
  use constant PROCESS_CLASS=>0x40;
  use constant INITIALIZED_SIZE=>0x100;
-@@ -39,10 +40,17 @@ sub _run {
+@@ -38,11 +39,30 @@ sub _validate_calls {goto &validate_calls}
+ sub _run {
      my ($cwd,@args)=@_;my $old=getcwd();chdir($cwd) or die "$cwd: $!\n";my ($in,$out);my $err=gensym;my $pid=eval {open3($in,$out,$err,@args)};my $failure=$@;chdir($old) or die "$old: $!\n";die $failure if $failure;close $in;my $sel=IO::Select->new($out,$err);my $text='';my $deadline=time+300;while ($sel->count) {if (time>$deadline) {kill 'TERM',$pid;waitpid($pid,0);die "Tool execution timed out\n"}for my $f ($sel->can_read(0.2)) {my $n=sysread($f,my $buf,65536);if ($n) {$text.=$buf}else {$sel->remove($f);close($f)}}}waitpid($pid,0);return ($?>>8,$text);
  }
++# Convert German umlauts in the long name from Unicode (project.json
++# is UTF-8) to GEOS character-set bytes (MacRoman-like: ae=8Ah,
++# oe=9Ah, ue=9Fh), so window title, application moniker and geode
++# long name show e.g. "Squad Br\x{fc}cke" correctly in GeoWorks.
++sub _geos_text {
++    my ($text) = @_;
++    my %map = ("\x{c4}"=>"\x80", "\x{d6}"=>"\x85", "\x{dc}"=>"\x86",
++               "\x{df}"=>"\xa7", "\x{e4}"=>"\x8a", "\x{f6}"=>"\x9a",
++               "\x{fc}"=>"\x9f");
++    $text =~ s/([\x{c4}\x{d6}\x{dc}\x{df}\x{e4}\x{f6}\x{fc}])/$map{$1}/ge;
++    return $text;
++}
  sub build_project {
 -    my ($project,$out,$nasm,$target)=@_;$project=abs_path($project)//File::Spec->rel2abs($project);$out=File::Spec->rel2abs($out);$nasm=abs_path($nasm)//File::Spec->rel2abs($nasm);my $manifest=JSON::PP->new->utf8->decode(_read(File::Spec->catfile($project,'project.json')));my $name=$manifest->{name}//'';die "Application name must be 1..8 lowercase ASCII identifier characters\n" unless $name=~/\A[a-z][a-z0-9_]{0,7}\z/;die "Expected an application/ensemble12/8086 project\n" unless ($manifest->{kind}//'') eq 'application'&&($manifest->{backend}//'') eq 'ensemble12'&&($manifest->{cpu}//'') eq '8086';my $sources=$manifest->{sources}//[];die "This backend accepts one NASM source (with optional local includes)\n" unless ref($sources) eq 'ARRAY'&&@$sources==1&&($sources->[0]{language}//'') eq 'nasm';my $source=abs_path(File::Spec->catfile($project,$sources->[0]{path}));die "NASM source must exist inside the project\n" unless defined($source)&&-f $source&&index($source,$project.'/')==0;my $title=$manifest->{long_name}//'GEOS 1 SDK Hello';my $token=$manifest->{token}//'G1HL';my $geometry=$manifest->{view}//{};my ($interface,$application)=build_objects($title,$token,width=>$geometry->{width}//320,height=>$geometry->{height}//180);my $verification;
-+    my ($project,$out,$nasm,$target)=@_;$project=abs_path($project)//File::Spec->rel2abs($project);$out=File::Spec->rel2abs($out);$nasm=abs_path($nasm)//File::Spec->rel2abs($nasm);my $manifest=JSON::PP->new->utf8->decode(_read(File::Spec->catfile($project,'project.json')));my $name=$manifest->{name}//'';die "Application name must be 1..8 lowercase ASCII identifier characters\n" unless $name=~/\A[a-z][a-z0-9_]{0,7}\z/;die "Expected an application/ensemble12/8086 project\n" unless ($manifest->{kind}//'') eq 'application'&&($manifest->{backend}//'') eq 'ensemble12'&&($manifest->{cpu}//'') eq '8086';my $sources=$manifest->{sources}//[];die "This backend accepts one NASM source (with optional local includes)\n" unless ref($sources) eq 'ARRAY'&&@$sources==1&&($sources->[0]{language}//'') eq 'nasm';my $source=abs_path(File::Spec->catfile($project,$sources->[0]{path}));die "NASM source must exist inside the project\n" unless defined($source)&&-f $source&&index($source,$project.'/')==0;my $title=$manifest->{long_name}//'GEOS 1 SDK Hello';my $token=$manifest->{token}//'G1HL';my $geometry=$manifest->{view}//{};my (@icon_entries,@icon_blocks);
++    my ($project,$out,$nasm,$target)=@_;$project=abs_path($project)//File::Spec->rel2abs($project);$out=File::Spec->rel2abs($out);$nasm=abs_path($nasm)//File::Spec->rel2abs($nasm);my $manifest=JSON::PP->new->utf8->decode(_read(File::Spec->catfile($project,'project.json')));my $name=$manifest->{name}//'';die "Application name must be 1..8 lowercase ASCII identifier characters\n" unless $name=~/\A[a-z][a-z0-9_]{0,7}\z/;die "Expected an application/ensemble12/8086 project\n" unless ($manifest->{kind}//'') eq 'application'&&($manifest->{backend}//'') eq 'ensemble12'&&($manifest->{cpu}//'') eq '8086';my $sources=$manifest->{sources}//[];die "This backend accepts one NASM source (with optional local includes)\n" unless ref($sources) eq 'ARRAY'&&@$sources==1&&($sources->[0]{language}//'') eq 'nasm';my $source=abs_path(File::Spec->catfile($project,$sources->[0]{path}));die "NASM source must exist inside the project\n" unless defined($source)&&-f $source&&index($source,$project.'/')==0;my $title=_geos_text($manifest->{long_name}//'GEOS 1 SDK Hello');my $token=$manifest->{token}//'G1HL';my $geometry=$manifest->{view}//{};my (@icon_entries,@icon_blocks);
 +    if (defined($manifest->{icon})) {
 +        my $art_path=abs_path(File::Spec->catfile($project,$manifest->{icon}{art}//''));
 +        die "Icon art must exist inside the project\n" unless defined($art_path)&&-f $art_path&&index($art_path,$project.'/')==0;
@@ -152,7 +165,7 @@ index 0000000..7ed6617
 +
 +1;
 diff --git a/tools/lib/PCGEOS/Ensemble12/Objects.pm b/tools/lib/PCGEOS/Ensemble12/Objects.pm
-index dcb9020..b1305ed 100644
+index dcb9020..aa8c84c 100644
 --- a/tools/lib/PCGEOS/Ensemble12/Objects.pm
 +++ b/tools/lib/PCGEOS/Ensemble12/Objects.pm
 @@ -2,23 +2,39 @@ package PCGEOS::Ensemble12::Objects;
@@ -165,7 +178,8 @@ index dcb9020..b1305ed 100644
  use constant SAME_BLOCK=>0x4000;
  sub _set16 {my ($ref,$at,$v)=@_;substr($$ref,$at,2)=pack('v',$v)}
  sub _base {my ($ordinal,%o)=@_;return pack('v14',0x3000,$ordinal,0,8,0,0,@{$o{sibling}//[0,0]},@{$o{child}//[0,0]},$o{moniker}//0,0,0,$o{states}//0xc000)}
- sub text_moniker {my $text=shift;die "A moniker must contain nonempty ASCII without NUL\n" if !defined($text)||ref($text)||!length($text)||$text=~/[^\x01-\x7f]/;return pack('vvCC',1,0,0,0xff).$text."\0"}
+-sub text_moniker {my $text=shift;die "A moniker must contain nonempty ASCII without NUL\n" if !defined($text)||ref($text)||!length($text)||$text=~/[^\x01-\x7f]/;return pack('vvCC',1,0,0,0xff).$text."\0"}
++sub text_moniker {my $text=shift;die "A moniker must contain nonempty GEOS text without NUL\n" if !defined($text)||ref($text)||!length($text)||$text=~/[^\x01-\xff]/;return pack('vvCC',1,0,0,0xff).$text."\0"}
  sub object_block {
 -    my ($resource,$chunks,$count)=@_;die "Handle-table allocation must be even and include flags\n" if $count<2||$count%2;my $flags="\0" x $count;
 +    my ($resource,$chunks,$count,$lmflags)=@_;$lmflags//=0xe000;die "Handle-table allocation must be even and include flags\n" if $count<2||$count%2;my $flags="\0" x $count;
@@ -202,3 +216,20 @@ index dcb9020..b1305ed 100644
 +    my $application=object_block(4,\%app_chunks,6);return ($interface,$application);
  }
  1;
+diff --git a/tools/lib/PCGEOS/Geos1/Writer.pm b/tools/lib/PCGEOS/Geos1/Writer.pm
+index 26b9bc4..fb0f410 100644
+--- a/tools/lib/PCGEOS/Geos1/Writer.pm
++++ b/tools/lib/PCGEOS/Geos1/Writer.pm
+@@ -6,10 +6,11 @@ use PCGEOS::Geos1::Format qw(from_bytes HEADER_SIZE MAGIC_1);
+ our @EXPORT_OK=qw(build_geode);
+ sub _u16 {my ($v,$label)=@_; die "$label must be a 16-bit unsigned integer\n" if !defined($v)||ref($v)||$v!~/\A\d+\z/||$v>65535; return 0+$v}
+ sub _ascii {my ($v,$max,$label)=@_; die "$label must contain 1..$max printable ASCII bytes\n" if !defined($v)||ref($v)||!length($v)||length($v)>$max||$v=~/[^\x20-\x7e]/; return $v}
++sub _geos_long {my ($v)=@_; die "Long name must contain 1..35 printable GEOS bytes\n" if !defined($v)||ref($v)||!length($v)||length($v)>35||$v=~/[^\x20-\xff]/; return $v}
+ sub _numbers {my ($v,$n,$label)=@_; die "$label requires $n integers\n" unless ref($v) eq 'ARRAY' && @$v==$n; return [map {_u16($_,$label)} @$v]}
+ sub _put {my ($ref,$at,$fmt,@vals)=@_; my $bytes=pack($fmt,@vals); substr($$ref,$at,length($bytes))=$bytes}
+ sub build_geode {
+-    my %v=@_; my $name=_ascii($v{name},8,'Permanent name'); my $ext=_ascii($v{extension},4,'Extension'); my $long=_ascii($v{long_name},35,'Long name'); my $token=$v{token};
++    my %v=@_; my $name=_ascii($v{name},8,'Permanent name'); my $ext=_ascii($v{extension},4,'Extension'); my $long=_geos_long($v{long_name}); my $token=$v{token};
+     die "Token must be exactly four bytes with nonzero first byte\n" if !defined($token)||ref($token)||length($token)!=4||ord(substr($token,0,1))==0||$token=~/[^\x00-\xff]/;
+     my $attr=_u16($v{attributes}//0x9600,'Attributes'); my $man=_u16($v{manufacturer}//0,'Manufacturer'); my $ft=$v{file_type}//1;
+     die "Fresh writer supports applications and libraries, not drivers\n" unless $ft==1||$ft==2;

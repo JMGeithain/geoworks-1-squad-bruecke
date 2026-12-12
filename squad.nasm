@@ -1,5 +1,5 @@
 ; SPDX-License-Identifier: MIT
-; Squad Bruecke - Squad-Runner fuer GeoWorks Ensemble 1.2 (pcgeos-1-sdk-v2)
+; Squad Brücke - Squad-Runner fuer GeoWorks Ensemble 1.2 (pcgeos-1-sdk-v2)
 ; Spielprinzip wie TopWar (automatisch laufende Soldatengruppe auf einer
 ; Bruecke, Auto-Feuer, Tore, Faesser), aber komplett eigene 2D-Grafik und
 ; eigener Code - keine Original-Assets.
@@ -41,7 +41,7 @@
 ;
 ; DGROUP-Belegung: Prozessklasse bei 40h, 18 Byte Kopf plus 6 Byte je
 ; Methode (siehe SDK-Builder). Bei 8 Methoden endet die Tabelle bei 82h,
-; der Spielzustand liegt daher ab 88h bis 0FFh (120 Byte). Alle
+; der Spielzustand liegt daher ab 87h bis 0FFh (121 Byte). Alle
 ; Spielfiguren stehen in festen Arrays in diesem Bereich.
 %include "ensemble12.inc"
 
@@ -90,7 +90,11 @@
 %define DIRTY_BEEP_HIT 16       ; Treffer-Piepton nach dem Zeichnen
 %define DIRTY_BEEP_GOOD 32      ; Belohnungs-Piepton nach dem Zeichnen
 
-; Zustand im DGROUP ab 88h
+; Zustand im DGROUP ab 87h (Methodentabelle endet bei 82h)
+%define ST_FSIZE    0x87        ; db Berkeley-Punktgroesse (eigenes Byte:
+                                ; in 4 Bit gepackt lief sie ab 24 pt ueber,
+                                ; die Breiten-Schaetzung rechnete dann mit
+                                ; 8 pt und HUD-Werte standen im Text)
 %define ST_WIN      0x88        ; dw Fensterhandle, 0 = keins
 %define ST_W        0x8a        ; dw Fensterbreite
 %define ST_H        0x8c        ; dw Fensterhoehe
@@ -114,7 +118,7 @@
 %define ST_DIRTY    0xa3        ; db DIRTY_*-Bits
 %define ST_TX       0xa4        ; dw Textcursor x (Bildschirm)
 %define ST_TY       0xa6        ; dw Textcursor y (Bildschirm, Grundlinie)
-%define ST_TFONT    0xa8        ; db Textfarbe (low) + Punktgroesse-8 (high)
+%define ST_TFONT    0xa8        ; db Textfarbe (Palettenindex, low Nibble)
 %define ST_HUD_SCORE 0xa9       ; dw zuletzt gezeichneter Punktestand
 %define ST_TMP1     0xab        ; db Arbeitsbyte
 %define ST_TMP2     0xac        ; db Arbeitsbyte
@@ -160,7 +164,8 @@ app_open:
  mov word [ST_W],400
  mov word [ST_H],480
  mov word [ST_RNG],0x2a6d
- mov byte [ST_TFONT],0x5f        ; weiss, 13 pt als Startwert
+ mov byte [ST_TFONT],0x0f        ; Textfarbe weiss als Startwert
+ mov byte [ST_FSIZE],13          ; 13 pt als Startwert
  call reset_game
 .ready:
  pop di
@@ -1443,11 +1448,8 @@ set_text_color:                   ; AL = Palettenindex
  push si
  push bp
  push di
- mov bl,[ST_TFONT]
- and bl,0xf0
  and al,0x0f
- or bl,al
- mov [ST_TFONT],bl
+ mov [ST_TFONT],al
  xor ah,ah
  mov di,[ST_GSTATE]
  KCALL 359                       ; GrSetTextColor
@@ -1468,16 +1470,7 @@ set_font_pt:                      ; AL = Punktgroesse (8..39)
  push si
  push bp
  push di
- mov bl,al
- sub bl,8
- shl bl,1
- shl bl,1
- shl bl,1
- shl bl,1
- mov bh,[ST_TFONT]
- and bh,0x0f
- or bh,bl
- mov [ST_TFONT],bh
+ mov [ST_FSIZE],al               ; ganzes Byte, kein 4-Bit-Ueberlauf
  mov di,[ST_GSTATE]
  mov cx,0x0202                   ; Berkeley
  xor dh,dh
@@ -1524,12 +1517,7 @@ font_kind:
  ret
 
 get_pt:                           ; AL = aktuelle Punktgroesse
- mov al,[ST_TFONT]
- shr al,1
- shr al,1
- shr al,1
- shr al,1
- add al,8
+ mov al,[ST_FSIZE]
  ret
 
 get_tcol:                         ; AL = aktuelle Textfarbe
@@ -3913,7 +3901,7 @@ hud_update:
  call set_color
  mov ax,2
  mov bx,1
- mov cx,58
+ mov cx,54                       ; bis x=56, Punkte-Feld bleibt stehen
  mov dx,11
  call fill_lrect
  ret

@@ -95,10 +95,10 @@ Geschossen wird automatisch; gesteuert wird nur die Position.
 | `tests/check_source.py` | Statischer Check: Labels, 8086-Befehle, Ordinale, DGROUP |
 | `TESTBERICHT.md` | Vorlage für den ersten Laufzeittest |
 
-Der Spielzustand liegt im DGROUP ab Offset 88h: Die Prozessklasse bei
+Der Spielzustand liegt im DGROUP ab Offset 87h: Die Prozessklasse bei
 40h belegt 18 Byte plus 6 Byte je Methode, bei 8 Methoden endet die
 Tabelle bei 82h. Alle Figuren stehen in festen Arrays (8 Gegner,
-10 Schüsse, 3 Fässer, 1 Torpaar, 3 Schadenszahlen) in den 120 Byte
+10 Schüsse, 3 Fässer, 1 Torpaar, 3 Schadenszahlen) in den 121 Byte
 bis zum DGROUP-Ende bei 100h.
 
 ## Build
@@ -116,7 +116,7 @@ perl sdk.pl inspect build/g1squad/g1squad.geo --summary
 
 Ergebnis ist `build/g1squad/g1squad.geo` im SDK-Arbeitsverzeichnis.
 Zum Testen GEOS sauber beenden, die Datei in `WORLD` einer **Testkopie**
-der Installation legen, GEOS neu starten und „Squad Bruecke“ im
+der Installation legen, GEOS neu starten und „Squad Brücke“ im
 GeoManager öffnen. Originalinstallation unverändert lassen.
 
 Verifizierter Build vom 12.12.2026 (SDK-Commit `8ff60e9`, NASM 2.16.01,
@@ -125,7 +125,7 @@ ohne `--target-root`):
 - `g1squad.geo`, 6396 Byte, Code-Ressource 5176 Byte
 - SHA256 `fc0f398c02450c0c5a63bfff5132e73629753ced209160db3473d96d94a779cc`
 - `sdk.pl inspect`: strukturell gültiges PC/GEOS-1.x-Format, Name
-  `g1squad`, Langname „Squad Bruecke“, Token `G1SQ`, Kernel 622.3,
+  `g1squad`, Langname „Squad Brücke“, Token `G1SQ`, Kernel 622.3,
   UI-Import 693.0, keine Warnungen
 - `target_verification: null`, `runtime_tested: false` – kein
   Laufzeittest, da hier keine Ensemble-1.2-Installation vorhanden ist
@@ -146,7 +146,7 @@ abschaltbar (`USE_POLL_LOOP`, `USE_SPEAKER_BEEP`):
 | Maus | Nachricht 00C3h, `CX`/`DX` = Position der Auswahl | Klicksteuerung ohne Wirkung, Tastatur bleibt |
 | Lautsprecher | PIT Kanal 2 + Port 61h wie unter DOS, kurze Pieptöne bei Treffer/Belohnung | Mit `USE_SPEAKER_BEEP` auf 0 abschalten |
 | Farben | VGA-Palettenindizes (1 = blau, 4 = rot, 7 = grau, 9 = hellblau, 12 = hellrot, 14 = gelb, 15 = weiß) | Farben wirken anders, Spiel bleibt spielbar |
-| DGROUP frei ab 88h | Aus dem SDK-Builder abgeleitet (Klasse 40h + 18 + 6×8 Methoden = 82h) | Zustand würde Methodentabelle überschreiben; dann Arrays verkleinern und Zustand weiter nach hinten legen |
+| DGROUP frei ab 87h | Aus dem SDK-Builder abgeleitet (Klasse 40h + 18 + 6×8 Methoden = 82h) | Zustand würde Methodentabelle überschreiben; dann Arrays verkleinern und Zustand weiter nach hinten legen |
 
 Alle Annahmen stehen auch im Kopf von `squad.nasm`.
 
@@ -260,6 +260,68 @@ bewegte Objekte und Scroll-Markierungen ändern sich. Das ersetzt
 nicht Johannes' Retest auf seinem System; `native_runtime_tested`
 bleibt `false`.
 
-Aktuelle Datei: `g1squad.geo`, 14324 Byte, SHA256 `c15d8babb1ff7838fdf6b9d8c87427d3bb41064a733bfb70b3d7f833c05f21a5`,
+Aktuelle Datei: `g1squad.geo`, 14324 Byte, SHA256 `91a20ba4a5a2ab86989a22438cf4d601b9dc128c675ac6082c2c9347730d02a9`,
 gebaut mit NASM 2.16.01, `sdk.pl inspect` ohne Warnungen (11 Ressourcen,
 Code-Ressource 9080 Byte).
+
+
+## Update 12.12.2026 – Programmname mit ü
+
+Johannes' Retest der verbesserten Version: alles viel besser und
+gut zu lesen, kein sichtbares Flackern mehr. Auf seinen Wunsch heißt
+das Programm jetzt überall **„Squad Brücke“** statt „Squad Bruecke“:
+GeoManager-Name, Fenstertitel, Startbildschirm und Langname in
+`project.json`/`.geo`. Token `G1SQ` und Dateiname `g1squad.geo`
+bleiben unverändert. Dafür konvertiert die SDK-Erweiterung
+(`sdk-patch/icon-support.patch`) Umlaute im Langnamen von UTF-8 in
+GEOS-Zeichensatz-Bytes (ü = 9Fh).
+
+Verifikation: SDK-Build und `sdk.pl inspect` ohne Warnungen,
+21 Host-Tests und statischer Quellcheck OK. DOSBox-Laufzeittest mit
+Kopie des deutschen GeoWorks 1.2.8 (nur lokale Referenz):
+„Squad Brücke“ im GeoManager und als Fenstertitel per Screenshot
+geprüft. `native_runtime_tested` bleibt bis zu Johannes' Retest
+`false`.
+
+Aktuelle Datei: `g1squad.geo`, 14324 Byte, SHA256
+`91a20ba4a5a2ab86989a22438cf4d601b9dc128c675ac6082c2c9347730d02a9`.
+Kein GitHub-Upload erfolgt.
+
+
+## Update 12.12.2026 – HUD-Überlagerung beim Maximieren behoben
+
+Johannes' Fehlerbericht: Beim Vergrößern/Maximieren standen die
+HUD-Werte oben im Beschriftungstext („Level“, „Punkte“, „Soldaten“),
+im kleinen Modus war alles gut. Ursache war nicht das Layout, sondern
+die gespeicherte Punktgröße: Sie lag als (pt−8) in 4 Bit gepackt im
+Farb-Byte und lief ab 24 pt über (HUD maximiert = 24 pt). Die
+Breiten-Schätzung für den Textcursor rechnete dann mit 8 pt und
+rückte den Cursor viel zu wenig vor, sodass der Wert auf der
+Beschriftung landete.
+
+Fix: Die Punktgröße steht jetzt als ganzes Byte in einer eigenen
+DGROUP-Zelle (`ST_FSIZE`, Offset 87h, Methodentabelle endet bei
+82h); Textfarbe und Punktgröße sind getrennt. Zusätzlich löscht das
+Level-Feld nur noch bis zur Punkte-Spalte (x=56) statt 2 Einheiten
+darüber. Dieselbe Fehlerklasse wurde bei Kronenreich und Uhr
+geprüft: Dort steht die Punktgröße bereits in einem eigenen Byte
+bzw. Beschriftung und Wert werden als ein Text gezeichnet – keine
+Änderung nötig, beide im DOSBox-Test klein und groß ohne
+Überlagerung geprüft.
+
+Verifikation: 22 Host-Tests (inkl. Regressionstest für den
+Cursor-Vorschub bei >23 pt und HUD-Felder bis 2048 px Breite),
+statischer Check mit neuer Regression (kein 4-Bit-Packen der
+Punktgröße), SDK-Build und `sdk.pl inspect` ohne Warnungen.
+DOSBox-Laufzeittest mit Kopie des deutschen GeoWorks 1.2.8
+(SVGA 800×600, nur lokale Referenz): Squad Brücke in Startgröße
+und in großer Startgröße (640×480) ohne Überlagerung; zusätzlich
+eine Testvariante mit 28-pt-HUD-Schrift (größer als die 24 pt beim
+Maximieren auf Johannes' System) – Werte stehen sauber hinter den
+Beschriftungen. Kronenreich und Uhr ebenfalls klein und groß
+(640×480) ohne Überlagerung. `native_runtime_tested` bleibt bis zu
+Johannes' Retest `false`.
+
+Aktuelle Datei: `g1squad.geo`, 14292 Byte, SHA256
+`3878a6359e6cc3d5b2d456f9d92a97307d01b6a8140baabc99c0d4a78d8e53b9`.
+Kein GitHub-Upload erfolgt.

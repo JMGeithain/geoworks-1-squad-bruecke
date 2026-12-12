@@ -26,7 +26,7 @@ Laufzeittest. Erst nach ausgefülltem Bericht darf
 
 1. GEOS sauber beenden, `g1squad.geo` in `WORLD` einer **Testkopie**
    der Installation legen, GEOS neu starten.
-2. „Squad Bruecke“ im GeoManager öffnen.
+2. „Squad Brücke“ im GeoManager öffnen.
 3. Punkte unten der Reihe nach prüfen und abhaken; Auffälligkeiten
    (Fehler, Absturz, falsche Farben, Tempo) mit Uhrzeit notieren.
 
@@ -89,7 +89,7 @@ Laufzeittest. Erst nach ausgefülltem Bericht darf
 | Maus 00C3h, `CX`/`DX` = Position | | |
 | Lautsprecher über PIT/Port 61h (`USE_SPEAKER_BEEP`) | | |
 | VGA-Palettenfarben | | |
-| DGROUP ab 88h frei (Methodentabelle endet 82h) | | |
+| DGROUP ab 87h frei (Methodentabelle endet 82h) | | |
 
 ## Abschluss
 
@@ -156,7 +156,7 @@ Testkopie unter `/tmp/geosquad-test` aus Johannes' deutschem
 GeoWorks 1.2.8 (nur lokale Referenz, nichts davon ins Projekt
 kopiert), DOSBox SVGA 800×600, `g1squad.geo` in `WORLD`:
 
-- [x] Icon „Squad Bruecke“ im GeoManager, Doppelklick startet
+- [x] Icon „Squad Brücke“ im GeoManager, Doppelklick startet
 - [x] Titelschirm „Squad Brücke“ in Berkeley-Systemschrift,
       Umlaute korrekt (ü, ä), HUD Level/Punkte/Soldaten/Waffe lesbar,
       keine Überlappungen
@@ -200,3 +200,56 @@ Leertaste im Spiel wird ignoriert.
 - [ ] Maximiertes Fenster: Layout und Schriftgröße passend?
 - [ ] Pause mit `P`, Weiter mit Leertaste; Tempo wie vorher?
 - [ ] Erst nach diesem Retest `native_runtime_tested` ändern
+
+
+## Update 12.12.2026 – Programmname „Squad Brücke“
+
+Johannes' Retest der verbesserten Version: alles viel besser und
+gut zu lesen, kein sichtbares Flackern mehr. Programmname auf
+seinen Wunsch überall mit ü: „Squad Brücke“ (GeoManager,
+Fenstertitel, Startbildschirm, Langname; Token/Dateiname
+unverändert). SDK-Erweiterung konvertiert Umlaute im Langnamen in
+GEOS-Bytes (ü = 9Fh).
+
+- [x] DOSBox-Test (Kopie GeoWorks 1.2.8): „Squad Brücke“ im
+      GeoManager und als Fenstertitel (Screenshot)
+- [x] Host-Tests 21 OK, statischer Check OK, Inspect ohne Warnungen
+- [ ] Johannes' Retest dieser Version auf seinem System
+
+Getestete Datei: `g1squad.geo`, 14324 Byte, SHA256
+`91a20ba4a5a2ab86989a22438cf4d601b9dc128c675ac6082c2c9347730d02a9`.
+Kein GitHub-Upload.
+
+
+## Update 12.12.2026 – HUD-Überlagerung beim Maximieren
+
+Johannes' Fehlerbericht (Screenshot): Beim Vergrößern/Maximieren
+standen die Zahlen oben im HUD-Text („Level“, „Punkte“,
+„Soldaten“ überlagert), im kleinen Modus alles super. Ursache:
+Punktgröße als (pt−8) in 4 Bit gepackt, Überlauf ab 24 pt
+(HUD maximiert), Breiten-Schätzung rechnete mit 8 pt, Cursor
+rückte zu wenig vor. Fix: eigenes Byte `ST_FSIZE` (87h) für die
+Punktgröße; Level-Löschfeld endet jetzt an der Punkte-Spalte.
+Kronenreich und Uhr auf dieselbe Fehlerklasse geprüft: Punktgröße
+dort bereits eigenes Byte bzw. ein Text für Beschriftung+Wert,
+keine Änderung nötig.
+
+- [x] Host-Tests 22 OK (inkl. Regression Cursor-Vorschub >23 pt,
+      HUD-Felder bis 2048 px), statischer Check OK (inkl.
+      Regression gegen 4-Bit-Packen), Inspect ohne Warnungen
+- [x] DOSBox-Test (Kopie GeoWorks 1.2.8, SVGA 800×600):
+      Squad Brücke Startgröße – HUD sauber
+- [x] Squad Brücke große Startgröße 640×480 – HUD sauber
+- [x] Squad-Testvariante mit 28-pt-HUD-Schrift (über den 24 pt
+      beim Maximieren) – Werte hinter den Beschriftungen,
+      keine Überlagerung
+- [x] Kronenreich klein und 640×480 – HUD Level/Züge/Punkte/Ziel
+      ohne Überlagerung
+- [x] Uhr klein und 640×480 – Texte ohne Überlagerung,
+      „SA., 12. DEZ. 2026“, Wochentage MO.–SO.
+- [ ] Johannes' Retest: maximiertes Fenster, HUD-Werte stehen
+      sauber hinter Level/Punkte/Soldaten
+
+Getestete Datei: `g1squad.geo`, 14292 Byte, SHA256
+`3878a6359e6cc3d5b2d456f9d92a97307d01b6a8140baabc99c0d4a78d8e53b9`.
+Kein GitHub-Upload.
