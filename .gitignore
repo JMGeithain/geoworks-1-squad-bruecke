@@ -1,0 +1,5 @@
+build/
+*.geo
+!g1squad.geo
+*.bin
+__pycache__/
