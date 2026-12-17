@@ -82,6 +82,14 @@ groß und klein:
 
 Geschossen wird automatisch; gesteuert wird nur die Position.
 
+GeoWorks liefert Drücken und Loslassen einer Taste beide als Zeichen.
+Die Einmal-Tasten Leertaste/Eingabe, `P` und `R` sind deshalb wie in
+GeoWecker entprellt: Dieselbe Taste wirkt innerhalb von 0,35 s nur
+einmal, eine andere Einmal-Taste sofort. Die Bewegungstasten
+`A`/`J`/`D`/`L` und Pfeile links/rechts sind bewusst nicht
+entprellt, damit Halten und schnelles Tippen die Gruppe weiter
+stetig bewegen.
+
 ## Projektstruktur
 
 | Datei | Inhalt |
@@ -95,11 +103,13 @@ Geschossen wird automatisch; gesteuert wird nur die Position.
 | `tests/check_source.py` | Statischer Check: Labels, 8086-Befehle, Ordinale, DGROUP |
 | `TESTBERICHT.md` | Vorlage für den ersten Laufzeittest |
 
-Der Spielzustand liegt im DGROUP ab Offset 87h: Die Prozessklasse bei
+Der Spielzustand liegt im DGROUP ab Offset 82h: Die Prozessklasse bei
 40h belegt 18 Byte plus 6 Byte je Methode, bei 8 Methoden endet die
-Tabelle bei 82h. Alle Figuren stehen in festen Arrays (8 Gegner,
-10 Schüsse, 3 Fässer, 1 Torpaar, 3 Schadenszahlen) in den 121 Byte
-bis zum DGROUP-Ende bei 100h.
+Tabelle bei 82h (letztes Tabellenbyte 81h). Bei 82h–86h steht die
+Tasten-Entprellung (letzte Einmal-Taste + Zeitpunkt), ab 87h der
+übrige Spielzustand. Alle Figuren stehen in festen Arrays (8 Gegner,
+10 Schüsse, 3 Fässer, 1 Torpaar, 3 Schadenszahlen) bis zum
+DGROUP-Ende bei 100h.
 
 ## Build
 
@@ -146,14 +156,14 @@ abschaltbar (`USE_POLL_LOOP`, `USE_SPEAKER_BEEP`):
 | Maus | Nachricht 00C3h, `CX`/`DX` = Position der Auswahl | Klicksteuerung ohne Wirkung, Tastatur bleibt |
 | Lautsprecher | PIT Kanal 2 + Port 61h wie unter DOS, kurze Pieptöne bei Treffer/Belohnung | Mit `USE_SPEAKER_BEEP` auf 0 abschalten |
 | Farben | VGA-Palettenindizes (1 = blau, 4 = rot, 7 = grau, 9 = hellblau, 12 = hellrot, 14 = gelb, 15 = weiß) | Farben wirken anders, Spiel bleibt spielbar |
-| DGROUP frei ab 87h | Aus dem SDK-Builder abgeleitet (Klasse 40h + 18 + 6×8 Methoden = 82h) | Zustand würde Methodentabelle überschreiben; dann Arrays verkleinern und Zustand weiter nach hinten legen |
+| DGROUP frei ab 82h | Aus dem SDK-Builder abgeleitet (Klasse 40h + 18 + 6×8 Methoden = 82h) | Zustand würde Methodentabelle überschreiben; dann Arrays verkleinern und Zustand weiter nach hinten legen |
 
 Alle Annahmen stehen auch im Kopf von `squad.nasm`.
 
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tests -v   # 21 Logiktests
+python3 -m unittest discover -s tests -v   # 28 Logiktests (inkl. Entprell-Modell)
 python3 tests/check_source.py              # statischer Quellcheck
 python3 tools/render_preview.py            # Vorschau-Bilder neu erzeugen
 ```
@@ -324,4 +334,62 @@ Johannes' Retest `false`.
 
 Aktuelle Datei: `g1squad.geo`, 14292 Byte, SHA256
 `3878a6359e6cc3d5b2d456f9d92a97307d01b6a8140baabc99c0d4a78d8e53b9`.
+Kein GitHub-Upload erfolgt.
+
+
+## Update 17.12.2026 – Tasten-Entprellung wie GeoWecker
+
+GeoWorks 1.2.8 liefert Drücken und Loslassen einer Taste beide als
+Zeichen (das Loslass-Flag trägt nicht). Bisher war die Steuerung nur
+darauf ausgelegt (`P` pausiert nur, Leertaste im Spiel wird
+ignoriert, kleine Schrittweite), ein Loslass-Echo konnte eine
+Einmal-Taste aber trotzdem ein zweites Mal auslösen (z. B. `R`
+startete beim Loslassen gleich noch einmal neu). Jetzt gilt wie in
+GeoWecker: Die Einmal-Tasten **Leertaste/Eingabe** (Start, nach
+Pause/Sieg weiter, nach Game Over Neustart), **`P`** (Pause) und
+**`R`** (Neustart) werden nur einmal je 0,35 s angenommen (dieselbe
+Taste, Zeitbasis DOS-Uhr `INT 21h AH=2Ch` in Hundertsteln,
+`key_debounce` in `squad.nasm`; Eingabe zählt als Leertaste). Eine
+andere Einmal-Taste wirkt sofort (z. B. `P` pausieren und gleich mit
+Leertaste weiter), ein Echo verlängert das Fenster nicht.
+
+Die Bewegungstasten **`A`/`J`/Pfeil links** und **`D`/`L`/Pfeil
+rechts** bleiben bewusst unentprellt: Halten (Tastenwiederholung)
+und schnelles Tippen müssen die Gruppe weiter stetig bewegen, sonst
+wäre die Steuerung träge; ein Loslass-Echo bewegt sie nur um die
+bisherige kleine Schrittweite weiter. Maussteuerung, Spielablauf,
+Anzeige, Berkeley-Schrift und „Squad Brücke“ mit ü sind unverändert;
+die bisherigen Schutzregeln (`P` pausiert nur, Leertaste im Spiel
+ignoriert) bleiben zusätzlich bestehen. Der Entprell-Zustand liegt
+im DGROUP bei 82h–86h (letzte Taste + Zeitpunkt als Doppelwort),
+direkt vor `ST_FSIZE` bei 87h – kein Spielfeld-Array wurde
+verschoben.
+
+Verifikation: 28 Host-Tests (inkl. 6 Entprell-Modelltests: Echo,
+Fensterende, andere Taste sofort, Eingabe = Leertaste, Bewegung
+nie entprellt, Mitternacht), statischer Check inkl. Entprell-
+Regression, SDK-Build und `sdk.pl inspect` ohne Warnungen,
+SDK-Tests 739/739. Basebox-Laufzeittest mit eigener Testkopie des
+deutschen GeoWorks 1.2.8 (800×600, `g1squad.geo` in `WORLD`):
+Start über GeoManager-Icon „Squad Brücke“, Titelschirm in Berkeley
+mit ü, Maus-Start und Maus-Position, jede dokumentierte Taste
+geprüft (`A`/`D`/`J`/`L`/Pfeile bewegen, `A` gehalten fährt an den
+linken Rand, `P` pausiert genau einmal, Leertaste und Eingabe
+setzen fort, `R` startet neu Punkte/Soldaten zurückgesetzt),
+kleines Fenster und maximiert ohne HUD-Überlagerung (Level/Punkte/
+Soldaten/Waffe sauber getrennt), Frame-Vergleich maximiert ohne
+Leer- oder Blitzframe (HUD-Diff nur Fortschrittsbalken), Schließen
+sauber zurück im GeoManager, Neustart über Icon wieder mit
+Titelschirm. Ehrliche Grenze: In Basebox bekam die App die Tastatur
+erst nach einem Klick in die Spielfläche (Fokus, wie bisher), der
+Leertaste-Start ab Titelschirm war so nicht isoliert prüfbar –
+geprüft sind Maus-Start und Leertaste/Eingabe-Weiter aus der Pause
+(derselbe `start_play`-Pfad). Ob das Loslass-Echo auf Johannes'
+System jetzt überall nur einmal wirkt, muss sein Retest zeigen;
+`native_runtime_tested` bleibt `false`.
+
+Aktuelle Datei: `g1squad.geo`, 14436 Byte, SHA256
+`2f1be5d8ea9c4f16a7795080e8b45a2851de7792838017b2fd9e6b01485428c0`
+(vorher 14292 Byte), gebaut mit NASM 3.02, `sdk.pl inspect` ohne
+Warnungen (11 Ressourcen, Code-Ressource 9198 Byte).
 Kein GitHub-Upload erfolgt.

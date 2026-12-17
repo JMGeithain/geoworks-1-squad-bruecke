@@ -41,8 +41,17 @@
 ;
 ; DGROUP-Belegung: Prozessklasse bei 40h, 18 Byte Kopf plus 6 Byte je
 ; Methode (siehe SDK-Builder). Bei 8 Methoden endet die Tabelle bei 82h,
-; der Spielzustand liegt daher ab 87h bis 0FFh (121 Byte). Alle
-; Spielfiguren stehen in festen Arrays in diesem Bereich.
+; der Spielzustand liegt daher ab 82h bis 0FFh (126 Byte): 82h..86h
+; Entprellung der Einmal-Tasten, ab 87h der bisherige Spielzustand.
+; Alle Spielfiguren stehen in festen Arrays in diesem Bereich.
+;
+; Tasten-Entprellung wie in GeoWecker: GeoWorks 1.2.8 liefert
+; Druecken UND Loslassen beide als Zeichen (DL-Bit7 traegt nicht).
+; Die Einmal-Tasten Leertaste/Eingabe, P und R werden daher nur
+; einmal je 0,35 s angenommen (dieselbe Taste, DOS-Zeit INT 21h
+; AH=2Ch in Hundertsteln). Die Bewegungstasten A/J/D/L und Pfeile
+; links/rechts bleiben bewusst unentprellt, damit Halten und
+; schnelles Tippen die Gruppe weiter stetig bewegen (Dauerfeuer).
 %include "ensemble12.inc"
 
 %define PROCESS_CLASS   0x40
@@ -90,7 +99,13 @@
 %define DIRTY_BEEP_HIT 16       ; Treffer-Piepton nach dem Zeichnen
 %define DIRTY_BEEP_GOOD 32      ; Belohnungs-Piepton nach dem Zeichnen
 
-; Zustand im DGROUP ab 87h (Methodentabelle endet bei 82h)
+; Zustand im DGROUP ab 82h (Methodentabelle endet bei 82h, d. h.
+; letztes Tabellenbyte ist 81h; SDK-Builder: 40h+18+6*8=82h)
+%define ST_LASTKEY  0x82        ; db letzte angenommene Einmal-Taste
+                                ;    (Entprellung, 0 = keine)
+%define ST_LASTKEY_CS 0x83      ; dd Zeitpunkt dieser Taste in
+                                ;    Hundertsteln seit Mitternacht
+                                ;    (83h..86h, direkt vor ST_FSIZE)
 %define ST_FSIZE    0x87        ; db Berkeley-Punktgroesse (eigenes Byte:
                                 ; in 4 Bit gepackt lief sie ab 24 pt ueber,
                                 ; die Breiten-Schaetzung rechnete dann mit
@@ -166,6 +181,9 @@ app_open:
  mov word [ST_RNG],0x2a6d
  mov byte [ST_TFONT],0x0f        ; Textfarbe weiss als Startwert
  mov byte [ST_FSIZE],13          ; 13 pt als Startwert
+ mov byte [ST_LASTKEY],0         ; Entprellung: noch keine Taste
+ mov word [ST_LASTKEY_CS],0
+ mov word [ST_LASTKEY_CS+2],0
  call reset_game
 .ready:
  pop di
@@ -485,13 +503,24 @@ rand_road_x:
 
 ; --------------------------------------------------------------------- Eingabe
 ; Annahme spaeterer PC/GEOS-Versionen: CX=Zeichen (CL), DX=Flags,
-; BP=Scan/Toggle. Im DOSBox-Test mit deutschem GeoWorks 1.2.8 kamen
-; Druck und Loslassen beide als Zeichen an (DL-Bit7 traegt nicht);
-; die Steuerung ist darauf ausgelegt (P pausiert nur, Leertaste im
-; Spiel wird ignoriert, kleine Schrittweite).
+; BP=Scan/Toggle. GeoWorks 1.2.8 liefert aber Druck und Loslassen
+; beide als Zeichen (DL-Bit7 traegt nicht, in DOSBox- und Basebox-
+; Tests gesehen, wie bei GeoWecker). Ohne Entprellung wuerde jede
+; Einmal-Taste doppelt wirken (z. B. R startet beim Loslassen gleich
+; noch einmal neu, Leertaste/P koennten einen Zustandswechsel
+; doppelt ausloesen). Daher laufen Leertaste/Eingabe, P und R ueber
+; key_debounce (dieselbe Taste innerhalb 0,35 s nur einmal). Die
+; Bewegungstasten A/J/D/L und Pfeile links/rechts sind davon
+; ausgenommen: Halten (Tastenwiederholung) und schnelles Tippen
+; muessen die Gruppe weiter stetig bewegen; ein Loslass-Echo bewegt
+; sie nur um die kleine Schrittweite weiter, wie bisher. Andere
+; Tasten aendern den Entprell-Zustand nicht, eine Bewegung zwischen
+; Druck und Loslassen einer Einmal-Taste hebt deren Echo-Schutz
+; also nicht auf. Die bisherigen Schutzregeln bleiben zusaetzlich
+; bestehen (P pausiert nur, Leertaste im Spiel wird ignoriert).
 kbd_char:
  test dl,0x80
- jnz .done                       ; Loslassen ignorieren
+ jnz .done                       ; Loslassen ignorieren, falls markiert
  mov al,cl
  cmp al,0x93                     ; VC_LEFT (wie Schnecke-App)
  je .left
@@ -511,15 +540,25 @@ kbd_char:
  je .right
  cmp al,'L'
  je .right
+ cmp al,13                       ; Eingabe = Leertaste (gleiche Wirkung,
+ jne .not_enter                  ; daher auch dieselbe Entprell-Identitaet)
+ mov al,' '
+.not_enter:
  cmp al,' '
- je .start
- cmp al,13
+ je .oneshot
+ cmp al,'P'
+ je .oneshot
+ cmp al,'R'
+ je .oneshot
+ jmp .done
+.oneshot:
+ call key_debounce               ; CF=1: Loslass-Echo, verwerfen
+ jc .done
+ cmp al,' '
  je .start
  cmp al,'P'
  je .pause
- cmp al,'R'
- je .restart
- jmp .done
+ jmp .restart                    ; nur noch R uebrig
 .left:
  cmp byte [ST_STATE],GS_PLAY
  jne .done
@@ -554,6 +593,84 @@ kbd_char:
  call redraw_window
 .done:
  retf
+
+; Entprellung der Einmal-Tasten wie in GeoWecker: dieselbe Taste
+; innerhalb von 35 Hundertsteln (0,35 s) nur einmal annehmen, weil
+; GeoWorks Druck und Loslassen beide als Zeichen liefert. Eine
+; andere Einmal-Taste wirkt sofort (z. B. P pausieren und gleich
+; mit Leertaste weiter). Eingabe AL = Taste (Leertaste/P/R, Eingabe
+; ist schon auf Leertaste normalisiert); Rueckgabe AL = Taste,
+; CF=1 heisst Echo verwerfen. Zeitbasis ist die DOS-Uhr
+; (INT 21h AH=2Ch: CH=Std, CL=Min, DH=Sek, DL=Hundertstel), wie in
+; GeoWecker. Der gespeicherte Zeitpunkt wird nur bei angenommener
+; Taste erneuert, ein Echo verlaengert das Fenster also nicht.
+; Um Mitternacht ist die Differenz negativ (hohes Wort <> 0) und
+; die Taste wird angenommen, wie in GeoWecker.
+key_debounce:
+ push bx
+ push cx
+ push dx
+ push si
+ push di
+ push ax                         ; Taste sichern (AL)
+ mov ah,0x2c
+ int 0x21                        ; CH=Std CL=Min DH=Sek DL=Hundertstel
+ push dx                         ; Sekunde/Hundertstel sichern
+ xor ah,ah
+ mov al,ch                       ; Stunde
+ mov bx,60
+ mul bx                          ; AX = Stunde*60
+ xor ch,ch
+ add ax,cx                       ; + Minute
+ mov bx,60
+ mul bx                          ; DX:AX = Minuten*60 (Sekunden ohne Sek.)
+ mov bx,100
+ push dx                         ; hohes Wort sichern
+ mul bx                          ; AX = low*100, DX = Uebertrag
+ mov si,ax                       ; SI = low der Hundertstel
+ mov di,dx                       ; DI = Uebertrag
+ pop ax                          ; AX = hohes Wort der Sekunden
+ mul bx                          ; AX = high*100
+ add di,ax                       ; DI:SI = Hundertstel seit Mitternacht
+ pop dx                          ; DH=Sekunde, DL=Hundertstel
+ xor ah,ah
+ mov al,dh
+ mov bx,100
+ mul bx                          ; AX = Sekunde*100
+ add si,ax
+ adc di,0
+ xor ah,ah
+ mov al,dl                       ; Hundertstel
+ add si,ax
+ adc di,0                        ; DI:SI = jetzt (Hundertstel)
+ pop ax                          ; Taste zurueck
+ mov bl,al
+ cmp bl,[ST_LASTKEY]
+ jne .accept                     ; andere Taste: sofort annehmen
+ mov ax,si
+ sub ax,[ST_LASTKEY_CS]
+ mov dx,di
+ sbb dx,[ST_LASTKEY_CS+2]
+ jnz .accept                     ; >655 Hundertstel oder Mitternacht
+ cmp ax,35
+ jb .reject                      ; Loslass-Echo derselben Taste
+.accept:
+ mov [ST_LASTKEY],bl
+ mov [ST_LASTKEY_CS],si
+ mov [ST_LASTKEY_CS+2],di
+ mov al,bl
+ clc
+ jmp .out
+.reject:
+ mov al,bl
+ stc
+.out:
+ pop di
+ pop si
+ pop dx
+ pop cx
+ pop bx
+ ret
 
 ; Vor einer Eingabe-Bewegung die alte Gruppenposition merken, damit nur
 ; ihr Rechteck geloescht werden muss (kein Vollbild, kein Geisterbild).

@@ -252,5 +252,77 @@ class DirtyRectTests(unittest.TestCase):
             self.assertEqual((dist + 48) % 48, dist % 48)
 
 
+class Debounce:
+    """Modell von key_debounce in squad.nasm (wie GeoWecker).
+
+    Nur Einmal-Tasten (Leertaste/Eingabe, P, R) laufen hier durch;
+    Bewegungstasten (A/J/D/L, Pfeile) bleiben unentprellt.
+    Zeiten in Hundertsteln seit Mitternacht.
+    """
+
+    ONESHOT = (" ", "P", "R")
+
+    def __init__(self):
+        self.last_key = None
+        self.last_cs = 0
+
+    def accept(self, key, now_cs):
+        if key == "\r":          # Eingabe = Leertaste
+            key = " "
+        if key not in self.ONESHOT:
+            return True          # Bewegung u. a.: nie entprellt
+        if key == self.last_key:
+            diff = now_cs - self.last_cs
+            # Assembler: hohes Wort der Differenz <> 0 (also auch
+            # negativ um Mitternacht) nimmt die Taste an.
+            if 0 <= diff < 35:
+                return False     # Loslass-Echo verwerfen
+        self.last_key = key
+        self.last_cs = now_cs
+        return True
+
+
+class DebounceTests(unittest.TestCase):
+    def test_release_echo_rejected(self):
+        d = Debounce()
+        self.assertTrue(d.accept("P", 1000))    # Druck: Pause
+        self.assertFalse(d.accept("P", 1010))   # Loslassen: Echo
+        self.assertFalse(d.accept("P", 1034))   # noch im 0,35-s-Fenster
+        self.assertTrue(d.accept("P", 1035))    # Fenster vorbei
+
+    def test_echo_does_not_extend_window(self):
+        d = Debounce()
+        self.assertTrue(d.accept("R", 2000))
+        self.assertFalse(d.accept("R", 2030))   # Echo erneuert nichts
+        self.assertTrue(d.accept("R", 2036))    # 36 nach Druck, nicht Echo
+
+    def test_other_oneshot_key_immediate(self):
+        d = Debounce()
+        self.assertTrue(d.accept("P", 3000))    # pausieren
+        self.assertTrue(d.accept(" ", 3005))    # gleich weiter geht
+        self.assertFalse(d.accept(" ", 3010))   # dessen Echo nicht
+
+    def test_enter_is_space(self):
+        d = Debounce()
+        self.assertTrue(d.accept("\r", 4000))
+        self.assertFalse(d.accept(" ", 4005))   # gleiche Identitaet
+        self.assertFalse(d.accept("\r", 4010))
+
+    def test_movement_keys_never_debounced(self):
+        d = Debounce()
+        self.assertTrue(d.accept("P", 5000))
+        # Bewegung dazwischen wirkt immer (Halten/Dauerfeuer) und
+        # hebt den Echo-Schutz der Einmal-Taste nicht auf.
+        for t in range(5001, 5010):
+            self.assertTrue(d.accept("A", t))
+            self.assertTrue(d.accept("D", t))
+        self.assertFalse(d.accept("P", 5010))
+
+    def test_midnight_wrap_accepts(self):
+        d = Debounce()
+        self.assertTrue(d.accept(" ", 8639990))
+        self.assertTrue(d.accept(" ", 10))      # nach Mitternacht
+
+
 if __name__ == "__main__":
     unittest.main()

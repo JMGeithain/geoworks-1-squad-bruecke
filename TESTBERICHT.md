@@ -253,3 +253,49 @@ keine Änderung nötig.
 Getestete Datei: `g1squad.geo`, 14292 Byte, SHA256
 `3878a6359e6cc3d5b2d456f9d92a97307d01b6a8140baabc99c0d4a78d8e53b9`.
 Kein GitHub-Upload.
+
+
+## Update 17.12.2026 – Tasten-Entprellung wie GeoWecker
+
+GeoWorks liefert Drücken und Loslassen beide als Zeichen. Die
+Einmal-Tasten Leertaste/Eingabe, `P` und `R` wirken jetzt wie in
+GeoWecker nur einmal je 0,35 s (dieselbe Taste, DOS-Zeit
+`INT 21h AH=2Ch`, Eingabe = Leertaste); eine andere Einmal-Taste
+wirkt sofort. Bewegungstasten `A`/`J`/`D`/`L` und Pfeile links/
+rechts bleiben bewusst unentprellt (Halten/Dauerfeuer), Maus,
+Spielablauf, Anzeige, Berkeley und „Squad Brücke“ mit ü unverändert.
+Entprell-Zustand im DGROUP 82h–86h vor `ST_FSIZE` (87h).
+
+- [x] Host-Tests 28 OK (inkl. 6 Entprell-Modelltests), statischer
+      Check inkl. Entprell-Regression OK, SDK-Build + Inspect ohne
+      Warnungen, SDK-Tests 739/739
+- [x] Basebox-Test (eigene Testkopie, deutsches GeoWorks 1.2.8,
+      800×600, `G1SQUAD.GEO` in `WORLD`, Hash wie unten): Start über
+      GeoManager-Icon „Squad Brücke“, Titelschirm Berkeley mit ü,
+      HUD klein ohne Überlagerung
+- [x] Maus: Klick startet, Klick setzt Gruppe auf x-Position
+- [x] Tasten einzeln: `A`/`D`/`J`/`L`/Pfeil links/Pfeil rechts
+      bewegen die Gruppe; `A` 1,6 s gehalten fährt stetig an den
+      linken Rand (Dauerfeuer erhalten)
+- [x] `P` pausiert genau einmal (Overlay „Pause / Leertaste:
+      weiter / R: Neustart“, kein sofortiges Weiter durch Echo),
+      Leertaste setzt fort, erneut `P` + Eingabe setzt fort,
+      `R` startet neu (Punkte 35 → 0, Soldaten 8 → 3)
+- [x] Maximiert: HUD Level/Punkte/Soldaten/Pistole sauber getrennt,
+      keine Überlagerung; 8 Frames verglichen, kein Leer-/Blitz-
+      frame, HUD-Diff nur Fortschrittsbalken (9–36 von 39000 Pixeln)
+- [x] Schließen (Alt+F4) sauber zurück im GeoManager, Neustart über
+      Icon wieder Titelschirm, danach Spiel + Pause erneut OK
+- [ ] Leertaste-Start ab Titelschirm in Basebox nicht isoliert
+      prüfbar: Tastatur kam erst nach Klick in die Spielfläche an
+      (Fokus, wie bisher); Maus-Start und Leertaste/Eingabe-Weiter
+      aus der Pause sind geprüft (gleicher `start_play`-Pfad)
+- [ ] Johannes' Retest auf seinem System: wirkt jede Einmal-Taste
+      (Leertaste/Eingabe, `P`, `R`) jetzt genau einmal, Bewegung
+      mit Halten wie bisher, maximiert HUD sauber? Erst danach
+      `native_runtime_tested` ändern
+
+Getestete Datei: `g1squad.geo`, 14436 Byte, SHA256
+`2f1be5d8ea9c4f16a7795080e8b45a2851de7792838017b2fd9e6b01485428c0`
+(vorher 14292 Byte, `3878a635…`), NASM 3.02, Code-Ressource
+9198 Byte, 11 Ressourcen. Kein GitHub-Upload.

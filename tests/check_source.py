@@ -56,7 +56,8 @@ for nr, line in enumerate(lines, 1):
         errors.append(f"Zeile {nr}: Instruktion/Register nicht auf 8086 verfügbar")
 
 # DGROUP: Prozessklasse 40h + 18 Byte + 6 Byte je Methode; bei 8 Methoden
-# endet die Tabelle bei 82h, Zustand ab 87h bis 0FFh.
+# endet die Tabelle bei 82h, Zustand ab 82h (Entprellung 82h..86h,
+# Spielzustand ab 87h) bis 0FFh.
 offsets = {}
 for name, value in re.findall(r"%define\s+(ST_\w+|ENEMIES|BULLETS|BARRELS|GATE|FLOATERS)\s+0x([0-9a-fA-F]+)", src):
     offsets[name] = int(value, 16)
@@ -130,6 +131,38 @@ if "call draw_all" in game_tick:
 for label in ("erase_dynamic", "paint_bg", "scroll_markings", "hud_update"):
     if label not in defined:
         errors.append(f"Dirty-Rect-Routine {label} fehlt")
+
+# Regression Tasten-Entprellung (wie GeoWecker): GeoWorks liefert
+# Druck und Loslassen beide als Zeichen. Einmal-Tasten (Leertaste/
+# Eingabe, P, R) duerfen innerhalb 0,35 s nur einmal wirken;
+# Bewegungstasten (A/J/D/L, Pfeile) muessen unentprellt bleiben
+# (Halten/Dauerfeuer), duerfen also nicht durch key_debounce laufen.
+if offsets.get("ST_LASTKEY") != 0x82 or offsets.get("ST_LASTKEY_CS") != 0x83:
+    errors.append("Entprell-Zustand ST_LASTKEY/ST_LASTKEY_CS nicht bei 82h/83h")
+if offsets.get("ST_FSIZE") != 0x87:
+    errors.append("ST_FSIZE nicht mehr bei 87h (Entprellung wuerde kollidieren)")
+debounce = body("key_debounce")
+for needle, what in [("mov ah,0x2c", "DOS-Zeit INT 21h AH=2Ch"),
+                     ("int 0x21", "DOS-Zeitaufruf"),
+                     ("cmp ax,35", "0,35-s-Fenster (35 Hundertstel)"),
+                     ("cmp bl,[ST_LASTKEY]", "nur dieselbe Taste entprellen"),
+                     ("mov [ST_LASTKEY],bl", "angenommene Taste merken"),
+                     ("mov [ST_LASTKEY_CS],si", "Zeitpunkt merken (low)"),
+                     ("mov [ST_LASTKEY_CS+2],di", "Zeitpunkt merken (high)")]:
+    if needle not in debounce:
+        errors.append(f"Entprellung: {what} ({needle}) fehlt in key_debounce")
+kbd = body("kbd_char")
+if "call key_debounce" not in kbd or "jc .done" not in kbd:
+    errors.append("kbd_char verwirft Entprell-Echos nicht (call/jc fehlt)")
+# Reihenfolge: Bewegungstasten werden vor dem Entprell-Pfad abgehandelt.
+oneshot_at = kbd.find(".oneshot:")
+for move in ("je .left", "je .right"):
+    if oneshot_at == -1 or kbd.find(move) > oneshot_at:
+        errors.append("Bewegungstasten laufen durch die Entprellung "
+                      "(Halten/Dauerfeuer waere kaputt)")
+        break
+if "mov al,' '" not in kbd:
+    errors.append("Eingabe wird nicht auf Leertaste normalisiert")
 
 if errors:
     print("\n".join(errors))
